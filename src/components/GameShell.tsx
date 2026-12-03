@@ -14,6 +14,10 @@ type Phase = "menu" | "playing" | "end";
 type Tab = "how" | "mine" | "board";
 const LS_USER = "dedale-user";
 const LS_LEVEL = "dedale-level";
+const LS_CTRL = "dedale-controls";
+const LS_SENS = "dedale-sens";
+type Ctrl = "auto" | "mouse" | "touch";
+const isCtrl = (x: unknown): x is Ctrl => x === "auto" || x === "mouse" || x === "touch";
 const LEVELS: Difficulty[] = ["easy", "medium", "hard"];
 
 /** Connexion par pseudo (crée le compte s'il n'existe pas) ; met à jour le navigateur. */
@@ -27,6 +31,30 @@ async function relogin(username: string): Promise<UserInfo | null> {
     return u;
   } catch {
     return null;
+  }
+}
+
+// ⛶ Plein écran (API standard + préfixe webkit pour Safari / iPad). iPhone : non supporté par Safari.
+type FsDoc = Document & { webkitFullscreenElement?: Element | null; webkitFullscreenEnabled?: boolean; webkitExitFullscreen?: () => void };
+type FsEl = HTMLElement & { webkitRequestFullscreen?: () => void };
+const fsSupported = () => typeof document !== "undefined" && Boolean(document.fullscreenEnabled || (document as FsDoc).webkitFullscreenEnabled);
+const fsActive = () => typeof document !== "undefined" && Boolean(document.fullscreenElement || (document as FsDoc).webkitFullscreenElement);
+function enterFs() {
+  const el = document.documentElement as FsEl;
+  try {
+    const p = el.requestFullscreen?.({ navigationUI: "hide" }) ?? el.webkitRequestFullscreen?.();
+    return Promise.resolve(p).catch(() => {});
+  } catch {
+    return Promise.resolve();
+  }
+}
+function exitFs() {
+  const d = document as FsDoc;
+  try {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else d.webkitExitFullscreen?.();
+  } catch {
+    /* ignore */
   }
 }
 
@@ -57,7 +85,13 @@ export default function GameShell() {
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [touch, setTouch] = useState(false);
+  const [touch, setTouch] = useState(false); // mode de commande effectif (tactile ou souris)
+  const [touchDevice, setTouchDevice] = useState(false); // vrai téléphone / tablette
+  const [ctrl, setCtrl] = useState<Ctrl>("auto");
+  const [sens, setSens] = useState(1);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [fsOk, setFsOk] = useState(false);
+  const [isFs, setIsFs] = useState(false);
   const [portraitOk, setPortraitOk] = useState(false);
   const autoStart = useRef(false);
 
@@ -72,12 +106,30 @@ export default function GameShell() {
       }
       const l = localStorage.getItem(LS_LEVEL);
       if (isDifficulty(l)) setLevel(l);
+      const c = localStorage.getItem(LS_CTRL);
+      if (isCtrl(c)) setCtrl(c);
+      const s = Number(localStorage.getItem(LS_SENS));
+      if (s >= 0.4 && s <= 2.5) setSens(s);
     } catch {
       /* ignore */
     }
-    setTouch(detectTouch());
+    setTouchDevice(detectTouch());
     setUserReady(true);
   }, []);
+
+  // ⛶ suivi du plein écran (bouton, touche Échap / F11, geste de sortie du navigateur)
+  useEffect(() => {
+    setFsOk(fsSupported());
+    const upd = () => setIsFs(fsActive());
+    upd();
+    document.addEventListener("fullscreenchange", upd);
+    document.addEventListener("webkitfullscreenchange", upd);
+    return () => {
+      document.removeEventListener("fullscreenchange", upd);
+      document.removeEventListener("webkitfullscreenchange", upd);
+    };
+  }, []);
+  const toggleFs = () => (fsActive() ? exitFs() : void enterFs());
 
   // 🔊 déblocage du son au tout premier geste (exigé par Safari / iOS / Chrome)
   useEffect(() => {
@@ -107,6 +159,38 @@ export default function GameShell() {
       document.removeEventListener("visibilitychange", vis);
     };
   }, []);
+
+  // mode de commande : automatique (selon l'appareil), souris + clavier, ou tactile (même sur ordinateur)
+  useEffect(() => {
+    const t = ctrl === "touch" || (ctrl === "auto" && touchDevice);
+    setTouch(t);
+    engine.current?.setTouchMode(t);
+  }, [ctrl, touchDevice, ready]);
+  useEffect(() => {
+    if (engine.current) engine.current.sens = sens;
+  }, [sens, ready]);
+
+  const changeCtrl = (c: Ctrl) => {
+    setCtrl(c);
+    try {
+      localStorage.setItem(LS_CTRL, c);
+    } catch {
+      /* ignore */
+    }
+  };
+  const changeSens = (s: number) => {
+    setSens(s);
+    try {
+      localStorage.setItem(LS_SENS, String(s));
+    } catch {
+      /* ignore */
+    }
+  };
+  /** Paramètres : en partie, on met d'abord le jeu en pause (libère la souris). */
+  const openSettings = () => {
+    if (phase === "playing") engine.current?.pause();
+    setSettingsOpen(true);
+  };
 
   // moteur du niveau choisi (reconstruit si on change de niveau ou qu'on rejoue)
   useEffect(() => {
@@ -214,23 +298,17 @@ export default function GameShell() {
     } catch {
       audio = undefined;
     }
-    if (touch) {
+    if (touchDevice && !fsActive()) {
       // mobile : plein écran + paysage quand le navigateur le permet (Android)
-      const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
-      try {
-        const p = el.requestFullscreen?.({ navigationUI: "hide" }) ?? el.webkitRequestFullscreen?.();
-        void Promise.resolve(p)
-          .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.("landscape"))
-          .catch(() => {});
-      } catch {
-        /* iPhone : pas de plein écran */
-      }
+      void enterFs()
+        .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.("landscape"))
+        .catch(() => {});
     }
     eng.start(audio);
     eng.setMuted(muted);
     setPhase("playing");
     return true;
-  }, [muted, touch]);
+  }, [muted, touchDevice]);
 
   // « Rejouer » : dès que le nouveau labyrinthe est prêt, on repart
   useEffect(() => {
@@ -286,12 +364,25 @@ export default function GameShell() {
         onHelp={() => engine.current?.toggleHelp()}
         onPause={() => engine.current?.pause()}
         onMap={() => engine.current?.toggleMap()}
+        onSettings={touchDevice ? undefined : openSettings}
+        onFullscreen={fsOk ? toggleFs : undefined}
+        isFs={isFs}
       />
       {phase === "playing" && touch && !paused && <TouchControls engine={engine} hud={hud} />}
 
       <button className="mute" onClick={toggleMute} title="Son">
         {muted ? "🔇" : "🔊"}
       </button>
+      {fsOk && phase !== "playing" && (
+        <button className="fs-btn" onClick={toggleFs} title={isFs ? "Quitter le plein écran" : "Plein écran"}>
+          {isFs ? "⤡ Quitter le plein écran" : "⛶ Plein écran"}
+        </button>
+      )}
+      {!touchDevice && phase !== "playing" && (
+        <button className="mute gear" onClick={openSettings} title="Paramètres">
+          ⚙
+        </button>
+      )}
 
       {phase === "menu" && userReady && !autoStart.current && (
         <div className="overlay menu">
@@ -343,7 +434,15 @@ export default function GameShell() {
                   {error ? "⚠ Erreur" : ready ? `▶ JOUER — ${D.icon} ${D.label}` : "⏳ Préparation du labyrinthe…"}
                 </button>
                 {error && <div className="err">{error}</div>}
-                {touch && <div className="login-help">📱 Tourne ton téléphone en paysage et monte le son 🔊</div>}
+                {touchDevice && <div className="login-help">📱 Tourne ton téléphone en paysage et monte le son 🔊</div>}
+                {!touchDevice && (
+                  <div className="login-help">
+                    {touch ? "Mode tactile activé : glisse avec la souris pour regarder." : "La souris est capturée pendant la partie · Échap ou P = pause."}{" "}
+                    <button className="link" onClick={openSettings}>
+                      ⚙ Paramètres
+                    </button>
+                  </div>
+                )}
               </>
             )}
 
@@ -387,15 +486,58 @@ export default function GameShell() {
                   </button>
                 ))}
               </div>
-              <button className="alt" onClick={() => replay(false)}>
-                ↩ Quitter vers le menu
-              </button>
+              <div className="pause-row">
+                {!touchDevice && (
+                  <button className="alt" onClick={() => setSettingsOpen(true)}>
+                    ⚙ Paramètres
+                  </button>
+                )}
+                <button className="alt" onClick={() => replay(false)}>
+                  ↩ Quitter vers le menu
+                </button>
+              </div>
+              {!touchDevice && <div className="pause-tip">{touch ? "Échap ou P : pause" : "En jeu, la souris est capturée · Échap ou P : pause"}</div>}
             </div>
           </div>
         </div>
       )}
 
-      {phase === "playing" && touch && !portraitOk && (
+      {settingsOpen && (
+        <div className="overlay center settings-ov" onClick={() => setSettingsOpen(false)}>
+          <div className="settings" onClick={(e) => e.stopPropagation()}>
+            <div className="settings-h">
+              <h2>Paramètres</h2>
+              <button className="help-x" onClick={() => setSettingsOpen(false)} aria-label="Fermer">
+                ✕
+              </button>
+            </div>
+            <div className="set-label">Commandes</div>
+            <div className="ctrl-opts">
+              {(
+                [
+                  ["auto", "Automatique", touchDevice ? "Tactile (écran tactile détecté)" : "Souris + clavier (détecté)"],
+                  ["mouse", "Souris + clavier", "Souris capturée pour viser, ZQSD / flèches, clic pour ouvrir et tirer"],
+                  ["touch", "Tactile", "Joystick et boutons à l'écran, comme sur téléphone (doigt ou souris)"],
+                ] as [Ctrl, string, string][]
+              ).map(([id, t, d]) => (
+                <button key={id} className={`ctrl-opt ${ctrl === id ? "on" : ""}`} onClick={() => changeCtrl(id)}>
+                  <b>{t}</b>
+                  <span>{d}</span>
+                </button>
+              ))}
+            </div>
+            <label className="set-label" htmlFor="sens">
+              Sensibilité de la vue <span>{sens.toFixed(1)}×</span>
+            </label>
+            <input id="sens" className="sens" type="range" min={0.4} max={2.5} step={0.1} value={sens} onChange={(e) => changeSens(Number(e.target.value))} />
+            <button className="btn-start settings-ok" onClick={() => setSettingsOpen(false)}>
+              {phase === "playing" ? "Retour à la pause" : "OK"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {phase === "playing" && touchDevice && !portraitOk && (
         <div className="rotate-hint" onClick={() => setPortraitOk(true)}>
           <div className="rot-ico">📱↻</div>
           <p>Tourne ton téléphone en mode paysage</p>

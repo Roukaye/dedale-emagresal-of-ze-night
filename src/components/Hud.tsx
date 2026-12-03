@@ -6,7 +6,27 @@ import { DIFFS } from "@/game/difficulty";
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-export default function Hud({ s, mapRef, touch, onHelp, onPause, onMap }: { s: HudState | null; mapRef: React.RefObject<HTMLCanvasElement | null>; touch: boolean; onHelp: () => void; onPause: () => void; onMap: () => void }) {
+export default function Hud({
+  s,
+  mapRef,
+  touch,
+  onHelp,
+  onPause,
+  onMap,
+  onSettings,
+  onFullscreen,
+  isFs,
+}: {
+  s: HudState | null;
+  mapRef: React.RefObject<HTMLCanvasElement | null>;
+  touch: boolean;
+  onHelp: () => void;
+  onPause: () => void;
+  onMap: () => void;
+  onSettings?: () => void;
+  onFullscreen?: () => void;
+  isFs?: boolean;
+}) {
   return (
     <div className="hud">
       {s && (
@@ -36,9 +56,23 @@ export default function Hud({ s, mapRef, touch, onHelp, onPause, onMap }: { s: H
               <button className="hbtn" onClick={onHelp} onPointerDown={(e) => e.stopPropagation()}>
                 ❓ <span>Aide{touch ? "" : " (H)"}</span>
               </button>
-              {touch && (
+              {touch ? (
                 <button className="hbtn" onClick={onPause} onPointerDown={(e) => e.stopPropagation()}>
                   ⏸
+                </button>
+              ) : (
+                <button className="hbtn" onClick={onPause} onPointerDown={(e) => e.stopPropagation()} title="Pause (Échap ou P)">
+                  ⏸ <span>Pause (Échap)</span>
+                </button>
+              )}
+              {onFullscreen && (
+                <button className="hbtn" onClick={onFullscreen} onPointerDown={(e) => e.stopPropagation()} title={isFs ? "Quitter le plein écran" : "Plein écran"}>
+                  {isFs ? "⤡" : "⛶"}
+                </button>
+              )}
+              {onSettings && (
+                <button className="hbtn" onClick={onSettings} onPointerDown={(e) => e.stopPropagation()} title="Paramètres">
+                  ⚙
                 </button>
               )}
             </div>

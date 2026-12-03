@@ -256,7 +256,7 @@ export class Engine {
   touchLook(dx: number, dy: number) {
     if (!this.started || this.paused || this.ended) return;
     const flipSign = this.flipT > 0 ? -1 : 1;
-    const k = 0.0052;
+    const k = 0.0052 * this.sens;
     this.yaw -= dx * k * flipSign;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * k * 0.8, -1.2, 1.2);
     this.lookDX += dx * 0.6;
@@ -279,6 +279,23 @@ export class Engine {
   }
   toggleMap() {
     this.mapBig = !this.mapBig;
+  }
+  /** Change le mode de commande en pleine partie (ordinateur : souris capturée ↔ commandes tactiles). */
+  setTouchMode(t: boolean) {
+    if (this.opts.touch === t) return;
+    this.opts.touch = t;
+    this.keys.clear();
+    this.touchMove = { x: 0, y: 0, run: false };
+    this.fireHeld = false;
+    if (t && document.pointerLockElement) document.exitPointerLock();
+  }
+  /** Sensibilité de la vue (souris et glisser), 1 = normal. */
+  sens = 1;
+  private unlockAt = 0;
+  togglePause() {
+    if (!this.started || this.ended) return;
+    if (this.paused) this.lock();
+    else this.pause();
   }
   toggleHelp() {
     this.helpOpen = !this.helpOpen;
@@ -400,6 +417,13 @@ export class Engine {
       if (!this.started || this.ended) return;
       if (e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault();
       if (e.repeat) return;
+      // P (ou Échap quand la souris n'est pas capturée) : pause / reprendre
+      // (Échap qui vient de libérer la souris a déjà mis en pause : on l'ignore)
+      if (e.code === "KeyP" || (e.code === "Escape" && !document.pointerLockElement && performance.now() - this.unlockAt > 400)) {
+        e.preventDefault();
+        return this.togglePause();
+      }
+      if (this.paused) return;
       this.keys.add(e.code);
       const k = e.key.toLowerCase();
       if (e.code === "KeyF") this.toggleFlash();
@@ -411,8 +435,8 @@ export class Engine {
     on("mousemove", (e) => {
       if (document.pointerLockElement !== this.renderer.domElement || this.paused) return;
       const flipSign = this.flipT > 0 ? -1 : 1;
-      this.yaw -= e.movementX * CFG.MOUSE_SENS * flipSign;
-      this.pitch -= e.movementY * CFG.MOUSE_SENS;
+      this.yaw -= e.movementX * CFG.MOUSE_SENS * this.sens * flipSign;
+      this.pitch -= e.movementY * CFG.MOUSE_SENS * this.sens;
       this.pitch = THREE.MathUtils.clamp(this.pitch, -1.35, 1.35);
       this.lookDX += e.movementX;
       this.lookDY += e.movementY;
@@ -432,7 +456,8 @@ export class Engine {
     });
     on("pointerlockchange", () => {
       const locked = document.pointerLockElement === this.renderer.domElement;
-      if (!locked && this.started && !this.ended) {
+      if (!locked) this.unlockAt = performance.now();
+      if (!locked && this.started && !this.ended && !this.opts.touch) {
         this.paused = true;
         this.keys.clear();
         this.opts.onPause(true);
