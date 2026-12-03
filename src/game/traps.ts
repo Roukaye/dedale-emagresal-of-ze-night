@@ -1,4 +1,5 @@
 // 🔥 Pièges et effets visuels temporaires : pics, jet de feu, portail, rayon laser, particules.
+import { D } from "./difficulty";
 import * as THREE from "three";
 
 export interface Transient {
@@ -58,7 +59,7 @@ export class Spikes implements Transient {
     this.hitCd -= dt;
     const d = Math.hypot(ctx.player.x - this.center.x, ctx.player.z - this.center.z);
     if (h > 0.5 && d < this.radius + 0.2 && this.hitCd <= 0) {
-      ctx.damage(this.t < 0.3 ? 15 : 5, "Aïe, des pics !");
+      ctx.damage(Math.round((this.t < 0.3 ? 15 : 5) * D.trapMul), "Aïe, des pics !");
       this.hitCd = 0.8;
     }
     if (this.t > 4.4) this.done = true;
@@ -135,7 +136,7 @@ export class FireJet implements Transient {
     this.hitCd -= dt;
     if (emitting && along > 0 && along < 5.5 && lateral < 0.5 + along * 0.18 && this.hitCd <= 0) {
       this.hitCd = 0.25;
-      ctx.damage(4, "Tu brûles !");
+      ctx.damage(Math.round(4 * D.trapMul), "Tu brûles !");
     }
     if (!emitting && this.parts.length === 0) this.done = true;
   }

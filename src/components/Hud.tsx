@@ -2,10 +2,11 @@
 // 🩸 HUD : vie, bouclier, chrono, score, carte, objets, effets actifs, carte d'effet, aide permanente.
 import type { HudState } from "@/game/engine";
 import { HelpList } from "./Help";
+import { DIFFS } from "@/game/difficulty";
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-export default function Hud({ s, mapRef }: { s: HudState | null; mapRef: React.RefObject<HTMLCanvasElement | null> }) {
+export default function Hud({ s, mapRef, touch, onHelp, onPause }: { s: HudState | null; mapRef: React.RefObject<HTMLCanvasElement | null>; touch: boolean; onHelp: () => void; onPause: () => void }) {
   return (
     <div className="hud">
       {s && (
@@ -28,6 +29,19 @@ export default function Hud({ s, mapRef }: { s: HudState | null; mapRef: React.R
               <span title="Clics">🖱 {s.clicks}</span>
               <span title="Robots abattus">🤖 {s.kills}</span>
             </div>
+            <div className="hud-btns">
+              <span className="lvl-badge" style={{ color: DIFFS[s.difficulty].color }}>
+                {DIFFS[s.difficulty].icon} {DIFFS[s.difficulty].label}
+              </span>
+              <button className="hbtn" onClick={onHelp} onPointerDown={(e) => e.stopPropagation()}>
+                ❓ <span>Aide{touch ? "" : " (H)"}</span>
+              </button>
+              {touch && (
+                <button className="hbtn" onClick={onPause} onPointerDown={(e) => e.stopPropagation()}>
+                  ⏸
+                </button>
+              )}
+            </div>
           </div>
 
           <div className={`hud-timer ${s.lowTime ? "low" : ""}`}>
@@ -38,6 +52,7 @@ export default function Hud({ s, mapRef }: { s: HudState | null; mapRef: React.R
 
           <div className="hud-status">
             {s.robotsNear > 0 && <div className="chip bad blink">🤖 Robot en chasse !</div>}
+            {s.ghostsNear > 0 && <div className="chip bad blink">👻 Fantôme proche — lampe !</div>}
             {s.status.map((e) => (
               <div key={e.id} className={`chip ${e.bad ? "bad" : "good"}`}>
                 {e.label} · {Math.ceil(e.t)}s
@@ -47,7 +62,7 @@ export default function Hud({ s, mapRef }: { s: HudState | null; mapRef: React.R
 
           <div className="hud-items">
             <div className={`item ${s.hasFlashlight ? "" : "off"} ${s.flashOn ? "on" : ""}`}>
-              <div className="k">F</div>
+              {!touch && <div className="k">F</div>}
               <div className="n">🔦</div>
               {s.hasFlashlight ? (
                 <div className="batt">
@@ -58,7 +73,7 @@ export default function Hud({ s, mapRef }: { s: HudState | null; mapRef: React.R
               )}
             </div>
             <div className={`item ${s.hasGun ? "" : "off"}`}>
-              <div className="k">CLIC</div>
+              {!touch && <div className="k">CLIC</div>}
               <div className="n">🔫</div>
               <div className="sub">{s.hasGun ? `${s.shots} tirs` : "à trouver"}</div>
             </div>
@@ -83,12 +98,12 @@ export default function Hud({ s, mapRef }: { s: HudState | null; mapRef: React.R
             ))}
           </div>
 
-          <div className={`hud-help ${s.helpOpen ? "" : "closed"}`}>
-            {s.helpOpen ? <HelpList compact /> : null}
-            <div className="help-k">
-              <kbd>H</kbd> {s.helpOpen ? "masquer l'aide" : "aide"}
+          {s.helpOpen && (
+            <div className="hud-help" onPointerDown={(e) => e.stopPropagation()}>
+              <button className="help-x" onClick={onHelp}>✕</button>
+              <HelpList compact touch={touch} />
             </div>
-          </div>
+          )}
         </>
       )}
       <div className={`hud-map ${s?.mapBig ? "big" : ""}`} style={{ display: s ? undefined : "none" }}>
@@ -98,7 +113,7 @@ export default function Hud({ s, mapRef }: { s: HudState | null; mapRef: React.R
           <span className="lg door">▬ porte</span>
           <span className="lg exit">★ sortie</span>
           <span className="lg brk">■ mur fissuré</span>
-          <span className="lg key">M</span>
+          {!touch && <span className="lg key">M</span>}
         </div>
       </div>
     </div>

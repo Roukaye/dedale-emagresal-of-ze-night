@@ -171,11 +171,11 @@ export function checkCombos(g: Engine, hist: OpenRecord[]) {
   const found = (id: string) => {
     const c = COMBOS.find((k) => k.id === id)!;
     g.combosFound.add(id);
-    g.addPoints(PTS.combo, "Combos");
+    g.addPoints(PTS.combo, "Séquences secrètes");
     g.audio?.chime();
     setTimeout(() => g.audio?.chime(), 250);
     g.fx.u.flash.value = 0.15;
-    g.card("⭐", `COMBO ${c.name}`, c.reward, "combo");
+    g.card("⭐", `SÉQUENCE SECRÈTE : ${c.name}`, `${c.hint} → ${c.reward}`, "combo");
     hist.length = 0;
   };
   if (n >= 4 && hist[n - 1].t - hist[n - 4].t < 20) {

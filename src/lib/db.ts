@@ -22,6 +22,19 @@ export interface ScoreInput {
   combos: number;
   hp: number;
   win: boolean;
+  difficulty: Diff;
+}
+
+export type Diff = "easy" | "medium" | "hard";
+export const DIFF_IDS: Diff[] = ["easy", "medium", "hard"];
+
+/** Classement global : somme des meilleurs scores de chaque niveau. */
+export interface GlobalRow {
+  player_id: string;
+  username: string;
+  score: number;
+  best: Partial<Record<Diff, number>>;
+  games: number;
 }
 
 export interface ScoreRow extends ScoreInput {
@@ -76,13 +89,13 @@ interface LocalDb {
 const FILE = process.env.VERCEL ? "/tmp/dedale-db.json" : path.join(process.cwd(), "data", "db.json");
 let mem: LocalDb | null = null;
 async function local(): Promise<LocalDb> {
-  if (mem) return mem;
+  // relu à chaque appel : chaque route (et chaque instance serveur) voit les mêmes données
   try {
     mem = JSON.parse(await fs.readFile(FILE, "utf8")) as LocalDb;
   } catch {
-    mem = { players: [], scores: [] };
+    mem ??= { players: [], scores: [] };
   }
-  return mem;
+  return mem!;
 }
 async function persist() {
   try {
@@ -144,29 +157,63 @@ export async function playerScores(playerId: string): Promise<ScoreRow[]> {
     .slice(0, 50);
 }
 
-/** Classement : la MEILLEURE partie de chaque joueur, top N. */
-export async function leaderboard(limit = 7): Promise<BoardRow[]> {
-  if (usingSupabase) return sb<BoardRow[]>(`leaderboard?order=score.desc,time.asc&limit=${limit}`);
+/** Meilleure partie de chaque joueur pour chaque niveau (toutes lignes). */
+async function bestRows(): Promise<BoardRow[]> {
+  if (usingSupabase) return sb<BoardRow[]>(`leaderboard?select=*&order=score.desc&limit=5000`);
   const db = await local();
   const best = new Map<string, ScoreRow>();
   const games = new Map<string, number>();
-  for (const s of db.scores) {
-    games.set(s.player_id, (games.get(s.player_id) ?? 0) + 1);
-    const b = best.get(s.player_id);
-    if (!b || s.score > b.score || (s.score === b.score && s.time < b.time)) best.set(s.player_id, s);
+  for (const raw of db.scores) {
+    const s: ScoreRow = { ...raw, difficulty: raw.difficulty ?? "easy" };
+    const k = `${s.player_id}|${s.difficulty}`;
+    games.set(k, (games.get(k) ?? 0) + 1);
+    const b = best.get(k);
+    if (!b || s.score > b.score || (s.score === b.score && s.time < b.time)) best.set(k, s);
   }
-  return [...best.values()]
-    .sort((a, b) => b.score - a.score || a.time - b.time)
-    .slice(0, limit)
-    .map((s) => ({
-      ...s,
-      username: db.players.find((p) => p.id === s.player_id)?.username ?? "?",
-      games: games.get(s.player_id) ?? 1,
-    }));
+  return [...best.entries()].map(([k, s]) => ({
+    ...s,
+    username: db.players.find((p) => p.id === s.player_id)?.username ?? "?",
+    games: games.get(k) ?? 1,
+  }));
 }
 
-/** Rang (1 = meilleur) d'un score parmi les meilleurs scores de chaque joueur. */
-export async function rankOf(score: number): Promise<number> {
-  const all = await leaderboard(1000);
+/** Meilleurs scores d'un joueur par niveau. */
+export async function playerBest(playerId: string): Promise<Partial<Record<Diff, number>>> {
+  const out: Partial<Record<Diff, number>> = {};
+  for (const r of await bestRows()) if (r.player_id === playerId) out[(r.difficulty ?? "easy") as Diff] = Math.max(out[(r.difficulty ?? "easy") as Diff] ?? 0, r.score);
+  return out;
+}
+
+/** Classement d'un niveau : la MEILLEURE partie de chaque joueur, top N. */
+export async function leaderboard(diff: Diff, limit = 7): Promise<BoardRow[]> {
+  if (usingSupabase) return sb<BoardRow[]>(`leaderboard?difficulty=eq.${diff}&order=score.desc,time.asc&limit=${limit}`);
+  return (await bestRows())
+    .filter((r) => r.difficulty === diff)
+    .sort((a, b) => b.score - a.score || a.time - b.time)
+    .slice(0, limit);
+}
+
+/** Classement GLOBAL : somme des meilleurs scores Facile + Moyen + Difficile. */
+export async function globalBoard(limit = 7): Promise<GlobalRow[]> {
+  const map = new Map<string, GlobalRow>();
+  for (const r of await bestRows()) {
+    const g = map.get(r.player_id) ?? { player_id: r.player_id, username: r.username, score: 0, best: {}, games: 0 };
+    const d = (r.difficulty ?? "easy") as Diff;
+    g.best[d] = Math.max(g.best[d] ?? 0, r.score);
+    g.games += r.games;
+    map.set(r.player_id, g);
+  }
+  const rows = [...map.values()].map((g) => ({ ...g, score: DIFF_IDS.reduce((s, d) => s + (g.best[d] ?? 0), 0) }));
+  return rows.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+/** Rang (1 = meilleur) d'un score dans un niveau, et rang global d'un joueur. */
+export async function rankOf(score: number, diff: Diff): Promise<number> {
+  const all = await leaderboard(diff, 5000);
   return all.filter((r) => r.score > score).length + 1;
+}
+export async function globalRankOf(playerId: string): Promise<{ rank: number; total: number }> {
+  const all = await globalBoard(100000);
+  const i = all.findIndex((g) => g.player_id === playerId);
+  return { rank: i + 1, total: i >= 0 ? all[i].score : 0 };
 }

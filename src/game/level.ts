@@ -3,7 +3,7 @@
 
 export const TILE = 3; // mètres par case
 export const WALL_H = 3.4; // hauteur des murs
-export const GRID = 25; // cases par côté (impair)
+import { D, PadEffect } from "./difficulty";
 
 export const C = { FLOOR: 0, WALL: 1, BREAKABLE: 2, EXIT: 3 } as const;
 export type C = (typeof C)[keyof typeof C];
@@ -59,6 +59,8 @@ export interface Level {
   dark: Set<string>; // cases sans aucune lumière
   lamps: Lamp[];
   monsterSpawns: { x: number; y: number }[];
+  ghostSpawns: { x: number; y: number }[];
+  pads: { x: number; y: number; effect: PadEffect }[];
 }
 
 export const key = (x: number, y: number) => `${x},${y}`;
@@ -113,37 +115,12 @@ const DOOR_COLORS = ["#6b1e1e", "#2f4a3a", "#3a3f4a", "#5a4630", "#1f2f4f", "#4a
 const STYLES: DoorStyle[] = ["wood", "metal", "bars", "planks", "vault"];
 const HANDLES: HandleStyle[] = ["lever", "knob", "ring", "bar", "wheel"];
 
-// Effets des portes SUR le chemin (équilibrés pour rester faisable)
-const PATH_EFFECTS: [DoorEffect, DoorEffect][] = [
-  ["flashlight", "flashlight"], // 1re porte : la lampe torche, garantie
-  ["sound", "heal"],
-  ["spikes", "timeBonus"],
-  ["gun", "gun"], // l'arme, garantie
-  ["flip", "heal"],
-  ["fire", "invert"],
-  ["darkness", "timeBonus"],
-  ["monster", "heal"],
-  ["shield", "spikes"],
-];
-// Effets des portes HORS chemin (risque / récompense)
-const SIDE_EFFECTS: [DoorEffect, DoorEffect][] = [
-  ["heal", "fire"],
-  ["teleport", "teleport"],
-  ["timeBonus", "monster"],
-  ["invert", "heal"],
-  ["teleport", "gunMode"],
-  ["heal", "invertPoints"],
-  ["timePenalty", "timeBonus"],
-  ["spikes", "heal"],
-  ["monster", "timeBonus"],
-  ["flip", "teleport"],
-  ["darkness", "pushback"],
-  ["shield", "sound"],
-];
-
 export function buildLevel(): Level {
-  const rnd = mulberry32(20261203); // graine fixe → même labyrinthe à chaque partie
-  const n = GRID;
+  const rnd = mulberry32(D.seed); // graine fixe par niveau → même labyrinthe à chaque partie
+  const n = D.grid;
+  const PATH_EFFECTS = D.pathEffects;
+  const SIDE_EFFECTS = D.sideEffects;
+  const area = (n / 25) ** 2;
   const grid: C[][] = Array.from({ length: n }, () => new Array<C>(n).fill(C.WALL));
 
   // 1) Backtracking récursif
@@ -185,8 +162,10 @@ export function buildLevel(): Level {
       if (h || v) thin.push({ x, y });
     }
   thin.sort(() => rnd() - 0.5);
-  thin.slice(0, 8).forEach((c) => (grid[c.y][c.x] = C.FLOOR));
-  thin.slice(8, 22).forEach((c) => (grid[c.y][c.x] = C.BREAKABLE));
+  const loops = Math.round(8 * area);
+  const breakables = Math.round(14 * area);
+  thin.slice(0, loops).forEach((c) => (grid[c.y][c.x] = C.FLOOR));
+  thin.slice(loops, loops + breakables).forEach((c) => (grid[c.y][c.x] = C.BREAKABLE));
 
   const start = { x: 1, y: 1 };
   const exit = { x: n - 2, y: n - 2 };
@@ -268,24 +247,71 @@ export function buildLevel(): Level {
         for (let dx = -1; dx <= 1; dx++) if (grid[p.y + dy]?.[p.x + dx] !== C.WALL) dark.add(key(p.x + dx, p.y + dy));
     }
   };
-  zone(firstDoorIdx + Math.floor(path.length * 0.12), 12);
-  zone(Math.floor(path.length * 0.62), 14);
+  if (D.darkZones <= 2) {
+    zone(firstDoorIdx + Math.floor(path.length * 0.12), 12);
+    zone(Math.floor(path.length * 0.62), 14);
+  } else {
+    // zones réparties après la lampe torche
+    const from = firstDoorIdx + 4;
+    const span = path.length - 4 - from;
+    for (let k = 0; k < D.darkZones; k++) zone(from + Math.floor((k / D.darkZones) * span), Math.floor(span / D.darkZones) - 3);
+  }
 
   // 5) Lampes au plafond (certaines vacillent), jamais dans le noir
   const lamps: Lamp[] = [];
   for (let y = 1; y < n - 1; y++)
     for (let x = 1; x < n - 1; x++) {
       if (grid[y][x] !== C.FLOOR || dark.has(key(x, y)) || used.has(key(x, y))) continue;
-      if ((x + y * 3) % 5 === 0 && rnd() < 0.55) lamps.push({ x, y, flicker: rnd() < 0.35 });
+      if ((x + y * 3) % 5 === 0 && rnd() < D.lampChance) lamps.push({ x, y, flicker: rnd() < (D.mood === "horror" ? 0.6 : D.mood === "tense" ? 0.45 : 0.35) });
     }
 
-  // 6) Monstres errants : loin du départ, hors chemin de préférence
+  // 6) Robots de patrouille : loin du départ, hors chemin, espacés entre eux
   const floors: { x: number; y: number }[] = [];
   for (let y = 1; y < n - 1; y++) for (let x = 1; x < n - 1; x++) if (grid[y][x] === C.FLOOR) floors.push({ x, y });
-  const monsterSpawns = floors
-    .filter((f) => f.x + f.y > n && !onPathSet.has(key(f.x, f.y)))
-    .sort(() => rnd() - 0.5)
-    .slice(0, 2);
+  const spread = (list: { x: number; y: number }[], count: number, minD: number, taken: { x: number; y: number }[] = []) => {
+    const out: { x: number; y: number }[] = [];
+    for (const f of list) {
+      if (out.length >= count) break;
+      if ([...out, ...taken].some((o) => Math.abs(o.x - f.x) + Math.abs(o.y - f.y) < minD)) continue;
+      out.push(f);
+    }
+    return out;
+  };
+  const shuffled = floors.filter((f) => !used.has(key(f.x, f.y))).sort(() => rnd() - 0.5);
+  const monsterSpawns = spread(
+    shuffled.filter((f) => f.x + f.y > n * 0.8 && !onPathSet.has(key(f.x, f.y))),
+    D.robots,
+    6,
+  );
 
-  return { grid, start, exit, path, doors, dark, lamps, monsterSpawns };
+  // 7) Fantômes (Difficile) : apparaissent toujours aux mêmes endroits, loin du départ
+  const ghostSpawns = spread(
+    shuffled.filter((f) => f.x + f.y > n * 0.7 && dark.has(key(f.x, f.y))).concat(shuffled.filter((f) => f.x + f.y > n)),
+    D.ghosts,
+    8,
+    monsterSpawns,
+  );
+
+  // 8) Dalles mystère au sol (Moyen / Difficile) : moitié sur le chemin, moitié à côté
+  const pads: Level["pads"] = [];
+  if (D.pads.length) {
+    const near = (x: number, y: number) => Math.abs(x - start.x) + Math.abs(y - start.y) < 6 || Math.abs(x - exit.x) + Math.abs(y - exit.y) < 3;
+    const onPath = path.filter((p, i) => i > 6 && i % 3 === 0 && !used.has(key(p.x, p.y)) && !near(p.x, p.y));
+    const offPath = shuffled.filter((f) => !onPathSet.has(key(f.x, f.y)) && !near(f.x, f.y));
+    const half = Math.ceil(D.pads.length / 2);
+    const pick = [
+      ...spread(
+        onPath.filter((_, i) => i % Math.max(1, Math.floor(onPath.length / half)) === 0),
+        half,
+        4,
+      ),
+    ];
+    pick.push(...spread(offPath, D.pads.length - pick.length, 5, pick));
+    pick.forEach((p, i) => {
+      pads.push({ x: p.x, y: p.y, effect: D.pads[i % D.pads.length] });
+      used.add(key(p.x, p.y));
+    });
+  }
+
+  return { grid, start, exit, path, doors, dark, lamps, monsterSpawns, ghostSpawns, pads };
 }

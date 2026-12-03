@@ -1,21 +1,32 @@
 "use client";
-// 🎞️ Coquille React : compte (pseudo) → menu → jeu → pause → fin + classements.
-// Le moteur Three.js est importé dynamiquement côté client (pas de SSR).
+// 🎞️ Coquille React : compte (pseudo) → choix du niveau → jeu → pause → fin + classements.
+// Le menu s'affiche tout de suite ; le moteur Three.js du niveau choisi se construit en arrière-plan.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { EndStats, Engine, HudState } from "@/game/engine";
+import { DIFFS, Difficulty, isDifficulty } from "@/game/difficulty";
+import { getAudio } from "@/game/audio";
 import Hud from "./Hud";
 import Leaderboard, { MyResults, UserInfo, mmss } from "./Leaderboard";
 import { HelpList } from "./Help";
+import TouchControls from "./TouchControls";
 
-type Phase = "loading" | "menu" | "playing" | "end";
+type Phase = "menu" | "playing" | "end";
 type Tab = "how" | "mine" | "board";
 const LS_USER = "dedale-user";
+const LS_LEVEL = "dedale-level";
+const LEVELS: Difficulty[] = ["easy", "medium", "hard"];
+
+function detectTouch() {
+  if (typeof window === "undefined") return false;
+  return window.matchMedia("(pointer: coarse)").matches || (navigator.maxTouchPoints > 0 && window.matchMedia("(hover: none)").matches);
+}
 
 export default function GameShell() {
   const mount = useRef<HTMLDivElement>(null);
   const mapRef = useRef<HTMLCanvasElement>(null);
   const engine = useRef<Engine | null>(null);
-  const [phase, setPhase] = useState<Phase>("loading");
+  const [phase, setPhase] = useState<Phase>("menu");
+  const [ready, setReady] = useState(false);
   const [paused, setPaused] = useState(false);
   const [hud, setHud] = useState<HudState | null>(null);
   const [end, setEnd] = useState<EndStats | null>(null);
@@ -27,25 +38,64 @@ export default function GameShell() {
   const [tab, setTab] = useState<Tab>("how");
   const [muted, setMuted] = useState(false);
   const [run, setRun] = useState(0);
-  const [rank, setRank] = useState<number | null>(null);
+  const [level, setLevel] = useState<Difficulty>("easy");
+  const [rank, setRank] = useState<{ rank: number; globalRank: number; globalScore: number } | null>(null);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [touch, setTouch] = useState(false);
+  const [portraitOk, setPortraitOk] = useState(false);
+  const autoStart = useRef(false);
 
-  // le navigateur se souvient du compte
+  // le navigateur se souvient du compte et du dernier niveau
   useEffect(() => {
     try {
       const u = JSON.parse(localStorage.getItem(LS_USER) ?? "null") as UserInfo | null;
       if (u?.id && u.username) setUser(u);
+      const l = localStorage.getItem(LS_LEVEL);
+      if (isDifficulty(l)) setLevel(l);
     } catch {
       /* ignore */
     }
+    setTouch(detectTouch());
     setUserReady(true);
   }, []);
 
+  // 🔊 déblocage du son au tout premier geste (exigé par Safari / iOS / Chrome)
   useEffect(() => {
+    const unlock = () => {
+      try {
+        getAudio().unlock();
+      } catch {
+        /* pas de Web Audio */
+      }
+    };
+    const vis = () => {
+      try {
+        getAudio().visibility(document.visibilityState === "visible");
+      } catch {
+        /* ignore */
+      }
+    };
+    const opts = { capture: true, passive: true } as const;
+    window.addEventListener("pointerdown", unlock, opts);
+    window.addEventListener("touchend", unlock, opts);
+    window.addEventListener("keydown", unlock, opts);
+    document.addEventListener("visibilitychange", vis);
+    return () => {
+      window.removeEventListener("pointerdown", unlock, opts);
+      window.removeEventListener("touchend", unlock, opts);
+      window.removeEventListener("keydown", unlock, opts);
+      document.removeEventListener("visibilitychange", vis);
+    };
+  }, []);
+
+  // moteur du niveau choisi (reconstruit si on change de niveau ou qu'on rejoue)
+  useEffect(() => {
+    if (!userReady) return;
     let disposed = false;
     let eng: Engine | null = null;
+    setReady(false);
     (async () => {
       try {
         const { Engine } = await import("@/game/engine");
@@ -57,12 +107,14 @@ export default function GameShell() {
             setPhase("end");
           },
           onPause: setPaused,
+          difficulty: level,
+          touch: detectTouch(),
         });
         engine.current = eng;
-        setPhase("menu");
+        setReady(true);
       } catch (e) {
         console.error(e);
-        setError("WebGL indisponible ou erreur de chargement. Essaie Chrome / Edge à jour.");
+        setError("WebGL indisponible ou erreur de chargement. Mets ton navigateur à jour (Chrome, Safari, Edge, Firefox).");
       }
     })();
     return () => {
@@ -70,7 +122,7 @@ export default function GameShell() {
       eng?.dispose();
       engine.current = null;
     };
-  }, [run]);
+  }, [run, level, userReady]);
 
   // envoi du score à la fin (une seule fois par partie)
   const submitted = useRef<EndStats | null>(null);
@@ -84,9 +136,9 @@ export default function GameShell() {
       body: JSON.stringify({ playerId: user.id, ...end, combos: end.combos.length }),
     })
       .then(async (r) => {
-        const j = (await r.json()) as { rank?: number; error?: string };
+        const j = (await r.json()) as { rank?: number; globalRank?: number; globalScore?: number; error?: string };
         if (!r.ok) throw new Error(j.error ?? "Erreur");
-        setRank(j.rank ?? null);
+        setRank({ rank: j.rank ?? 0, globalRank: j.globalRank ?? 0, globalScore: j.globalScore ?? 0 });
         setRefresh((x) => x + 1);
       })
       .catch((e: Error) => setSaveErr(e.message || "Score non enregistré"));
@@ -118,58 +170,101 @@ export default function GameShell() {
     setLoginMsg(null);
   };
 
-  const start = useCallback(() => {
-    engine.current?.start();
-    engine.current?.setMuted(muted);
-    setPhase("playing");
-  }, [muted]);
+  const chooseLevel = (d: Difficulty) => {
+    if (d === level) return;
+    localStorage.setItem(LS_LEVEL, d);
+    setLevel(d);
+  };
 
-  const replay = () => {
+  const start = useCallback(() => {
+    const eng = engine.current;
+    if (!eng) return;
+    let audio;
+    try {
+      audio = getAudio();
+      audio.unlock();
+    } catch {
+      audio = undefined;
+    }
+    if (touch) {
+      // mobile : plein écran + paysage quand le navigateur le permet (Android)
+      const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+      try {
+        const p = el.requestFullscreen?.({ navigationUI: "hide" }) ?? el.webkitRequestFullscreen?.();
+        void Promise.resolve(p)
+          .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.("landscape"))
+          .catch(() => {});
+      } catch {
+        /* iPhone : pas de plein écran */
+      }
+    }
+    eng.start(audio);
+    eng.setMuted(muted);
+    setPhase("playing");
+  }, [muted, touch]);
+
+  // « Rejouer » : dès que le nouveau labyrinthe est prêt, on repart
+  useEffect(() => {
+    if (ready && autoStart.current && phase === "menu") {
+      autoStart.current = false;
+      start();
+    }
+  }, [ready, phase, start]);
+
+  const replay = (again: boolean) => {
     setEnd(null);
     setHud(null);
     setRank(null);
     setPaused(false);
-    setPhase("loading");
+    autoStart.current = again;
+    setPhase("menu");
     setRun((r) => r + 1);
   };
 
   const toggleMute = () => {
     setMuted((m) => {
       engine.current?.setMuted(!m);
+      try {
+        getAudio().setMuted(!m);
+      } catch {
+        /* ignore */
+      }
       return !m;
     });
   };
 
+  const D = DIFFS[level];
   return (
-    <div className="shell">
-      <div ref={mount} className="stage" key={run} />
-      <Hud s={phase === "playing" ? hud : null} mapRef={mapRef} />
+    <div className={`shell ${touch ? "is-touch" : ""} ${phase === "playing" ? "is-playing" : ""}`}>
+      <div ref={mount} className="stage" key={`${run}-${level}`} />
+      <Hud
+        s={phase === "playing" ? hud : null}
+        mapRef={mapRef}
+        touch={touch}
+        onHelp={() => engine.current?.toggleHelp()}
+        onPause={() => engine.current?.pause()}
+      />
+      {phase === "playing" && touch && !paused && <TouchControls engine={engine} hud={hud} />}
 
       <button className="mute" onClick={toggleMute} title="Son">
         {muted ? "🔇" : "🔊"}
       </button>
 
-      {phase === "loading" && (
-        <div className="overlay center">
-          <div className="loading">{error ?? "Le dédale se construit…"}</div>
-        </div>
-      )}
-
-      {phase === "menu" && userReady && (
+      {phase === "menu" && userReady && !autoStart.current && (
         <div className="overlay menu">
           <div className="menu-box">
             <h1 className="title">DÉDALE</h1>
             <div className="subtitle">emagresal of ze night</div>
             <p className="pitch">
-              Un labyrinthe de laser game hanté. Chaque porte peut tout changer : un bonus, un piège, un objet… et ses effets changent avec le temps !
-              Trouve la <b className="green">SORTIE</b> avant la fin du chrono.
+              Un labyrinthe de laser game. Chaque porte peut tout changer : un bonus, un piège, un objet… et ses effets changent avec le temps ! Trouve la{" "}
+              <b className="green">SORTIE</b> avant la fin du chrono.
             </p>
 
             {!user ? (
               <form className="login" onSubmit={login}>
                 <div className="login-t">👤 Crée ton compte ou reconnecte-toi</div>
                 <div className="login-row">
-                  <input className="pseudo" placeholder="Ton pseudo" maxLength={16} value={nameInput} onChange={(e) => setNameInput(e.target.value)} autoFocus />
+                  <input className="pseudo" placeholder="Ton pseudo" maxLength={16} value={nameInput} onChange={(e) => setNameInput(e.target.value)} autoFocus={!touch} />
                   <button className="btn-start" type="submit" disabled={loginBusy || nameInput.trim().length < 2}>
                     {loginBusy ? "…" : "ENTRER"}
                   </button>
@@ -183,9 +278,29 @@ export default function GameShell() {
                   👤 <b>{user.username}</b> <button className="link" onClick={logout}>Changer de compte</button>
                 </div>
                 {loginMsg && <div className="login-msg">{loginMsg}</div>}
-                <button className="btn-start big" onClick={start}>
-                  ▶ JOUER
+                <div className="levels-t">Choisis ton niveau</div>
+                <div className="levels">
+                  {LEVELS.map((d) => {
+                    const c = DIFFS[d];
+                    return (
+                      <button key={d} className={`level ${d} ${level === d ? "on" : ""}`} style={{ ["--lc" as string]: c.color }} onClick={() => chooseLevel(d)}>
+                        <div className="lv-h">
+                          {c.icon} {c.label}
+                        </div>
+                        <ul>
+                          {c.desc.map((t) => (
+                            <li key={t}>{t}</li>
+                          ))}
+                        </ul>
+                      </button>
+                    );
+                  })}
+                </div>
+                <button className="btn-start big" onClick={start} disabled={!ready}>
+                  {error ? "⚠ Erreur" : ready ? `▶ JOUER — ${D.icon} ${D.label}` : "⏳ Préparation du labyrinthe…"}
                 </button>
+                {error && <div className="err">{error}</div>}
+                {touch && <div className="login-help">📱 Tourne ton téléphone en paysage et monte le son 🔊</div>}
               </>
             )}
 
@@ -197,7 +312,7 @@ export default function GameShell() {
             <div className="tab-body">
               {tab === "how" && (
                 <div className="board">
-                  <HelpList />
+                  <HelpList touch={touch} />
                 </div>
               )}
               {tab === "mine" && user && <MyResults me={user} refreshKey={refresh} />}
@@ -207,12 +322,35 @@ export default function GameShell() {
         </div>
       )}
 
+      {phase === "menu" && autoStart.current && (
+        <div className="overlay center">
+          <div className="loading">⏳ Nouveau départ…</div>
+        </div>
+      )}
+
       {phase === "playing" && paused && (
         <div className="overlay center" onClick={() => engine.current?.lock()}>
           <div className="pause">
             <h2>PAUSE</h2>
-            <p>Clique pour reprendre</p>
+            <p>{touch ? "Touche l'écran pour reprendre" : "Clique pour reprendre"}</p>
+            <button
+              className="link"
+              onClick={(e) => {
+                e.stopPropagation();
+                replay(false);
+              }}
+            >
+              ↩ Quitter vers le menu
+            </button>
           </div>
+        </div>
+      )}
+
+      {phase === "playing" && touch && !portraitOk && (
+        <div className="rotate-hint" onClick={() => setPortraitOk(true)}>
+          <div className="rot-ico">📱↻</div>
+          <p>Tourne ton téléphone en mode paysage</p>
+          <small>(touche pour jouer quand même)</small>
         </div>
       )}
 
@@ -220,36 +358,45 @@ export default function GameShell() {
         <div className="overlay end">
           <div className="end-box">
             <h1 className={end.win ? "win" : "lose"}>{end.win ? "TU T'EN ES SORTI !" : "GAME OVER"}</h1>
-            <p className="reason">{end.reason}</p>
+            <p className="reason">
+              {DIFFS[end.difficulty].icon} Niveau {DIFFS[end.difficulty].label} · {end.reason}
+            </p>
             <div className="score">{end.score}</div>
             <div className="score-l">
-              points{rank ? ` · ${rank}ᵉ au classement` : ""}
+              points{rank?.rank ? ` · ${rank.rank}ᵉ en ${DIFFS[end.difficulty].label}` : ""}
+              {rank?.globalRank ? ` · ${rank.globalRank}ᵉ au classement global (${rank.globalScore})` : ""}
               {saveErr && <span className="err"> · {saveErr}</span>}
             </div>
             <div className="breakdown">
               {end.breakdown.map((b) => (
                 <div key={b.label} className={b.pts < 0 ? "neg" : ""}>
                   <span>{b.label}</span>
-                  <b>{b.pts > 0 ? "+" : ""}{b.pts}</b>
+                  <b>
+                    {b.pts > 0 ? "+" : ""}
+                    {b.pts}
+                  </b>
                 </div>
               ))}
             </div>
             <div className="grid-stats">
               <div><b>{mmss(end.time)}</b>temps</div>
               <div><b>{end.doors}</b>portes</div>
-              <div><b>{end.clicks}</b>clics</div>
-              <div><b>{end.shots}</b>tirs</div>
-              <div><b>{end.walls}</b>murs détruits</div>
               <div><b>{end.kills}</b>robots</div>
+              <div><b>{end.walls}</b>murs détruits</div>
+              <div><b>{end.shots}</b>tirs</div>
               <div><b>{end.hp}</b>vie</div>
-              <div><b>{end.combos.length}/3</b>combos</div>
             </div>
-            <button className="btn-start" onClick={replay}>
-              ↻ REJOUER
-            </button>
+            <div className="end-actions">
+              <button className="btn-start" onClick={() => replay(true)}>
+                ↻ REJOUER
+              </button>
+              <button className="btn-start ghost" onClick={() => replay(false)}>
+                🎚️ Changer de niveau
+              </button>
+            </div>
             <div className="end-cols">
               {user && <MyResults me={user} refreshKey={refresh} />}
-              <Leaderboard me={user} refreshKey={refresh} />
+              <Leaderboard me={user} refreshKey={refresh} initial={end.difficulty} />
             </div>
           </div>
         </div>

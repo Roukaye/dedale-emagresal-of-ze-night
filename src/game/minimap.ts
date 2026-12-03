@@ -1,7 +1,7 @@
 // 🗺️ Mini-carte (canvas 2D) : tout le labyrinthe, zones explorées plus claires, position + orientation
 // du joueur (halo pulsant), portes, robots en alerte, sortie. Agrandissable (touche M).
 import * as THREE from "three";
-import { C, GRID, Level, TILE, key } from "./level";
+import { C, Level, TILE, key } from "./level";
 import type { Door } from "./doors";
 
 export interface MapState {
@@ -15,12 +15,14 @@ export interface MapState {
   flipped: boolean;
   time: number;
   robots: THREE.Vector3[];
+  pads: THREE.Vector3[];
 }
 
 export function drawMinimap(cv: HTMLCanvasElement, level: Level, s: MapState) {
   const ctx = cv.getContext("2d");
   if (!ctx) return;
   const W = cv.width;
+  const GRID = level.grid.length;
   const cell = W / GRID;
   ctx.save();
   ctx.clearRect(0, 0, W, W);
@@ -64,6 +66,17 @@ export function drawMinimap(cv: HTMLCanvasElement, level: Level, s: MapState) {
     const th = Math.max(3, cell * 0.32);
     if (axis === "x") ctx.fillRect(x * cell + cell / 2 - th / 2, y * cell, th, cell);
     else ctx.fillRect(x * cell, y * cell + cell / 2 - th / 2, cell, th);
+  }
+
+  // dalles mystère (violet)
+  for (const p of s.pads) {
+    const px = (p.x / TILE) * cell;
+    const pz = (p.z / TILE) * cell;
+    if (!s.explored.has(key(Math.floor(p.x / TILE), Math.floor(p.z / TILE)))) continue;
+    ctx.fillStyle = "#c070ff";
+    ctx.beginPath();
+    ctx.arc(px, pz, Math.max(2, cell * 0.22), 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // robots en alerte

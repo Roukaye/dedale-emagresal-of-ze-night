@@ -25,19 +25,24 @@ create table if not exists public.scores (
   combos int not null default 0,
   hp int not null default 0,
   win boolean not null default false,
+  difficulty text not null default 'easy' check (difficulty in ('easy', 'medium', 'hard')),
   created_at timestamptz not null default now()
 );
+-- (si la table existait déjà sans niveau)
+alter table public.scores add column if not exists difficulty text not null default 'easy';
 create index if not exists scores_player_idx on public.scores (player_id, created_at desc);
 create index if not exists scores_score_idx on public.scores (score desc);
 
--- Classement : la meilleure partie de chaque joueur
-create or replace view public.leaderboard with (security_invoker = true) as
-select distinct on (s.player_id)
-  s.player_id, p.username, s.score, s.time, s.doors, s.clicks, s.shots, s.kills, s.walls, s.combos, s.hp, s.win, s.created_at,
-  (select count(*) from public.scores c where c.player_id = s.player_id)::int as games
+-- Classement : la meilleure partie de chaque joueur POUR CHAQUE NIVEAU
+-- (le classement global = somme des 3 meilleurs scores, calculé côté serveur)
+drop view if exists public.leaderboard;
+create view public.leaderboard with (security_invoker = true) as
+select distinct on (s.player_id, s.difficulty)
+  s.player_id, p.username, s.difficulty, s.score, s.time, s.doors, s.clicks, s.shots, s.kills, s.walls, s.combos, s.hp, s.win, s.created_at,
+  (select count(*) from public.scores c where c.player_id = s.player_id and c.difficulty = s.difficulty)::int as games
 from public.scores s
 join public.players p on p.id = s.player_id
-order by s.player_id, s.score desc, s.time asc;
+order by s.player_id, s.difficulty, s.score desc, s.time asc;
 
 -- Sécurité : RLS activé sans politique publique → seul le serveur (clé service_role) lit/écrit.
 alter table public.players enable row level security;

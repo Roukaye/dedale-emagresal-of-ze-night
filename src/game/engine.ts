@@ -12,6 +12,8 @@ import { drawMinimap } from "./minimap";
 import { Bolt, Robot } from "./robots";
 import { Beam, Burst, FireJet, Transient } from "./traps";
 import { EFFECT_INFO, OpenRecord, activeEffect, applyDoorEffect, checkCombos } from "./effects";
+import { D, Difficulty, PadEffect, setDifficulty } from "./difficulty";
+import { Ghost, Pad } from "./hazards";
 
 export type MsgKind = "info" | "good" | "bad" | "combo";
 export interface HudMsg {
@@ -51,6 +53,9 @@ export interface HudState {
   lowTime: boolean;
   inDark: boolean;
   robotsNear: number;
+  ghostsNear: number;
+  nearDoor: boolean;
+  difficulty: Difficulty;
 }
 export interface EndStats {
   win: boolean;
@@ -67,14 +72,17 @@ export interface EndStats {
   walls: number;
   combos: string[];
   breakdown: { label: string; pts: number }[];
+  difficulty: Difficulty;
 }
 export interface EngineOpts {
   onHud: (s: HudState) => void;
   onEnd: (s: EndStats) => void;
   onPause: (p: boolean) => void;
+  difficulty: Difficulty;
+  touch: boolean;
 }
 
-export type PointCat = "Portes" | "Bonus" | "Murs détruits" | "Robots" | "Combos" | "Pénalités";
+export type PointCat = "Portes" | "Bonus" | "Dalles" | "Murs détruits" | "Robots" | "Fantômes" | "Séquences secrètes" | "Pénalités";
 
 export class Engine {
   renderer: THREE.WebGLRenderer;
@@ -124,9 +132,16 @@ export class Engine {
   private slide: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number } | null = null;
 
   robots: Robot[] = [];
+  ghosts: Ghost[] = [];
+  pads: Pad[] = [];
   transients: Transient[] = [];
   explored = new Set<string>();
 
+  /** commandes tactiles : joystick (x = pas de côté, y = avancer), course si poussé à fond */
+  touchMove = { x: 0, y: 0, run: false };
+  private fireHeld = false;
+
+  private ghostNear = 0;
   private keys = new Set<string>();
   private hoverDoor: Door | null = null;
   private gunCd = 0;
@@ -136,7 +151,7 @@ export class Engine {
   private lookDY = 0;
   private hudT = 0;
   private mapBig = false;
-  private helpOpen = true;
+  private helpOpen = false;
   msgs: HudMsg[] = [];
   private cardNow: (HudCard & { t: number }) | null = null;
   private cardQueue: HudCard[] = [];
@@ -153,20 +168,23 @@ export class Engine {
   private disposers: (() => void)[] = [];
 
   constructor(private container: HTMLElement, private minimap: HTMLCanvasElement, private opts: EngineOpts) {
+    setDifficulty(opts.difficulty);
+    this.timeLeft = D.time;
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    // mobile : résolution plafonnée pour rester fluide
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.touch ? 1.25 : 1.5));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = opts.touch ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.45;
+    this.renderer.toneMappingExposure = D.exposure;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
     this.scene.background = new THREE.Color(0x07080c);
-    this.scene.fog = new THREE.FogExp2(0x0a0c12, 0.042);
+    this.scene.fog = new THREE.FogExp2(0x0a0c12, D.fog);
     this.camera = new THREE.PerspectiveCamera(72, w / h, 0.05, 80);
     this.camera.rotation.order = "YXZ";
     this.scene.add(this.camera);
@@ -178,11 +196,14 @@ export class Engine {
     this.proxies = this.doors.map((d) => d.proxy);
     // robots de patrouille (couleurs différentes = équipes de laser game)
     this.level.monsterSpawns.forEach((s, i) => this.robots.push(new Robot(s.x, s.y, this.scene, i % 2 ? 0x2ad4ff : 0xff2a4a)));
+    this.level.pads.forEach((p) => this.pads.push(new Pad(p.x, p.y, p.effect, this.scene)));
+    // les fantômes arrivent un par un (le temps de trouver la lampe torche)
+    this.level.ghostSpawns.forEach((s, i) => this.ghosts.push(new Ghost(s.x, s.y, 35 + i * 22, this.scene)));
 
     // Lampe torche : SpotLight avec ombres, accrochée à la caméra
     this.flash = new THREE.SpotLight(0xfff0d8, 0, 26, 0.45, 0.55, 1.7);
     this.flash.castShadow = true;
-    this.flash.shadow.mapSize.set(1024, 1024);
+    this.flash.shadow.mapSize.set(opts.touch ? 512 : 1024, opts.touch ? 512 : 1024);
     this.flash.shadow.bias = -0.0004;
     this.flash.shadow.camera.near = 0.1;
     this.flash.position.set(-0.15, -0.15, 0);
@@ -204,9 +225,10 @@ export class Engine {
 
   // ───────────────────────── API publique ─────────────────────────
   /** Premier clic : démarre l'audio (geste utilisateur requis) + verrouille la souris. */
-  start() {
+  start(audio?: Audio) {
     if (!this.audio) {
-      this.audio = new Audio();
+      this.audio = audio ?? new Audio();
+      this.audio.setMood(D.mood);
       this.audio.startAmbience();
     }
     this.audio.resume();
@@ -214,15 +236,70 @@ export class Engine {
     this.elapsed = 0;
     this.clock.getDelta();
     this.lock();
-    this.card("🚪", "TROUVE LA SORTIE", "Ouvre les portes (clic ou E) · la carte est en haut à droite", "info");
+    const how = this.opts.touch ? "Bouton ✋ près d'une porte pour l'ouvrir" : "Ouvre les portes (clic ou E)";
+    this.card(D.icon, `NIVEAU ${D.label.toUpperCase()}`, `${how} · trouve la ★ SORTIE sur la carte`, "info");
+  }
+
+  /** Pause manuelle (bouton ⏸ sur mobile). */
+  pause() {
+    if (!this.started || this.ended) return;
+    this.paused = true;
+    this.keys.clear();
+    this.touchMove = { x: 0, y: 0, run: false };
+    this.fireHeld = false;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.opts.onPause(true);
+  }
+
+  // ───── commandes tactiles ─────
+  /** Glisser le doigt : regarder autour (dx, dy en pixels). */
+  touchLook(dx: number, dy: number) {
+    if (!this.started || this.paused || this.ended) return;
+    const flipSign = this.flipT > 0 ? -1 : 1;
+    const k = 0.0052;
+    this.yaw -= dx * k * flipSign;
+    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * k * 0.8, -1.2, 1.2);
+    this.lookDX += dx * 0.6;
+    this.lookDY += dy * 0.6;
+  }
+  /** Bouton d'action : ouvre la porte proche, sinon tire. Maintenu = tir continu. */
+  touchAction(down: boolean) {
+    if (!this.started || this.paused || this.ended) return;
+    if (!down) {
+      this.fireHeld = false;
+      return;
+    }
+    this.clicks++;
+    if (this.hoverDoor) return this.useDoor();
+    this.fireHeld = true;
+    this.shoot();
+  }
+  toggleFlashlight() {
+    if (this.started && !this.ended) this.toggleFlash();
+  }
+  toggleMap() {
+    this.mapBig = !this.mapBig;
+  }
+  toggleHelp() {
+    this.helpOpen = !this.helpOpen;
   }
 
   lock() {
+    if (this.opts.touch) {
+      // mobile : pas de verrouillage du pointeur
+      this.audio?.resume();
+      this.paused = false;
+      this.clock.getDelta();
+      this.opts.onPause(false);
+      return;
+    }
     const el = this.renderer.domElement;
     try {
       const p = el.requestPointerLock() as unknown as Promise<void> | undefined;
       p?.catch?.(() => {
-        /* ex : relock trop rapide — l'overlay reste affiché */
+        // ex : pas de geste utilisateur (Rejouer) ou relock trop rapide → on affiche la pause « clique pour reprendre »
+        this.paused = true;
+        this.opts.onPause(true);
       });
     } catch {
       /* navigateur sans pointer lock */
@@ -240,7 +317,7 @@ export class Engine {
     cancelAnimationFrame(this.raf);
     this.disposers.forEach((f) => f());
     if (document.pointerLockElement) document.exitPointerLock();
-    this.audio?.dispose();
+    this.audio?.stopAmbience();
     this.fx.composer.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -342,7 +419,7 @@ export class Engine {
     });
     const cv = this.renderer.domElement;
     const down = (e: MouseEvent) => {
-      if (!this.started || this.ended || this.paused) return;
+      if (!this.started || this.ended || this.paused || this.opts.touch) return;
       this.clicks++;
       // clic près d'une porte = l'ouvrir ; sinon tirer
       if (this.hoverDoor && (e.button === 0 || e.button === 2)) return this.useDoor();
@@ -518,6 +595,7 @@ export class Engine {
     this.timeLeft -= dt;
     for (const k of ["invertT", "invertPtsT", "flipT", "visionT", "furyT", "tripleT"] as const) this[k] = Math.max(0, this[k] - dt);
     this.gunCd -= dt;
+    if (this.fireHeld && this.gunCd <= 0 && this.hands.hasGun) this.shoot();
     this.reach = Math.max(0, this.reach - dt * 2.5);
 
     this.updatePlayer(dt);
@@ -565,10 +643,12 @@ export class Engine {
     this.fx.u.lowTime.value = lowTime ? 1 : 0;
     this.fx.u.hp.value = Math.max(0, this.hp / CFG.MAX_HP);
     const fireLvl = Math.max(0, ...this.transients.filter((t): t is FireJet => t instanceof FireJet).map((f) => f.intensity));
+    const ghostNear = Math.max(0, ...this.ghosts.map((g) => (g.vis > 0.2 ? Math.max(0, 1 - g.pos.distanceTo(this.pos) / 12) : 0)));
+    this.ghostNear = ghostNear;
     this.audio?.update(dt, {
       lowTime,
-      danger: Math.max(near, this.hp < 35 ? 0.5 : 0),
-      monsterNear: 0,
+      danger: Math.max(near, ghostNear, this.hp < 35 ? 0.5 : 0),
+      monsterNear: ghostNear,
       fire: fireLvl,
       creak: this.creak,
       dark: inDark,
@@ -605,13 +685,14 @@ export class Engine {
     } else {
       const inv = this.invertT > 0 ? -1 : 1;
       const K = this.keys;
-      const fwd = ((K.has("ArrowUp") || K.has("KeyW") ? 1 : 0) - (K.has("ArrowDown") || K.has("KeyS") ? 1 : 0)) * inv;
-      const strafe = ((K.has("KeyD") ? 1 : 0) - (K.has("KeyA") ? 1 : 0)) * inv;
+      const T = this.touchMove;
+      const fwd = THREE.MathUtils.clamp((K.has("ArrowUp") || K.has("KeyW") ? 1 : 0) - (K.has("ArrowDown") || K.has("KeyS") ? 1 : 0) + T.y, -1, 1) * inv;
+      const strafe = THREE.MathUtils.clamp((K.has("KeyD") ? 1 : 0) - (K.has("KeyA") ? 1 : 0) + T.x, -1, 1) * inv;
       const turn = ((K.has("ArrowLeft") ? 1 : 0) - (K.has("ArrowRight") ? 1 : 0)) * inv;
       this.yaw += turn * CFG.TURN_SPEED * dt * (this.flipT > 0 ? -1 : 1);
       this.lookDX -= turn * 4;
 
-      const running = K.has("ShiftLeft") || K.has("ShiftRight");
+      const running = K.has("ShiftLeft") || K.has("ShiftRight") || T.run;
       const speed = running ? CFG.RUN : CFG.WALK;
       const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
       const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
@@ -732,6 +813,27 @@ export class Engine {
       }
       return true;
     });
+    // dalles mystère
+    for (const p of this.pads) {
+      p.update(this.elapsed);
+      if (!p.used && Math.hypot(p.pos.x - this.pos.x, p.pos.z - this.pos.z) < 0.8 && this.flipT <= 0) this.onPad(p);
+    }
+    // fantômes
+    const flashDir = this.flash.intensity > 0 ? this.camera.getWorldDirection(new THREE.Vector3()) : null;
+    for (const g of this.ghosts) {
+      const ev = g.update(dt, this.elapsed, this.pos, this.camera.position, flashDir, 1.35);
+      if (ev === "touch") {
+        this.audio?.scream();
+        this.fx.u.flash.value = 0.5;
+        this.damage(Math.round(14 * D.trapMul), "👻 Un fantôme t'a traversé !");
+        this.shake = 0.5;
+      } else if (ev === "banished") {
+        this.addPoints(PTS.kill * 0.6, "Fantômes");
+        this.audio?.ghostBanish();
+        this.add(new Burst(g.pos.clone().setY(1.2), this.scene, { count: 70, color: 0xb8dcff, speed: 2.5, size: 0.08, life: 1.2, gravity: -1.5, additive: true }));
+        this.msg("👻 Fantôme chassé par ta lampe ! +30", "good");
+      }
+    }
     const ctx = { player: this.pos, damage: (n: number, w: string) => this.damage(n, w), time: this.elapsed };
     for (const t of this.transients) t.update(dt, ctx);
     this.transients = this.transients.filter((t) => {
@@ -741,6 +843,66 @@ export class Engine {
       }
       return !t.done;
     });
+  }
+
+  /** Dalle mystère : piège (vie / points / temps) ou bonus (bouclier / laser / soin). */
+  private onPad(p: Pad) {
+    const e: PadEffect = p.effect;
+    const good = e === "shield" || e === "laser" || e === "heal";
+    p.consume(good);
+    const at = p.pos.clone().setY(0.4);
+    const hard = D.id === "hard";
+    if (good) this.add(new Burst(at, this.scene, { count: 60, color: 0x40ff90, speed: 2.5, size: 0.07, life: 1.2, gravity: -1.5, additive: true }));
+    else this.add(new Burst(at, this.scene, { count: 80, color: e === "hurt" ? 0x66ccff : 0xff4060, speed: 4, size: 0.06, life: 0.7, gravity: 4, additive: true }));
+    switch (e) {
+      case "hurt": {
+        const n = Math.round(15 * D.trapMul);
+        this.audio?.zap();
+        this.fx.u.flash.value = 0.35;
+        this.card("⚡", "DALLE ÉLECTRIQUE !", `Décharge : −${n} vie`, "bad");
+        this.damage(n, "");
+        break;
+      }
+      case "points": {
+        const n = hard ? 90 : 60;
+        this.points -= n;
+        this.pointsBy.set("Pénalités", (this.pointsBy.get("Pénalités") ?? 0) - n);
+        this.audio?.buzz(0.5);
+        this.card("💸", `−${n} POINTS`, "Une dalle voleuse t'a dépouillé…", "bad");
+        break;
+      }
+      case "time": {
+        const n = hard ? 20 : 15;
+        this.timeLeft -= n;
+        this.audio?.buzz(0.6);
+        this.card("⌛", `−${n} SECONDES`, "Une dalle a mangé ton temps !", "bad");
+        break;
+      }
+      case "shield":
+        this.shield = CFG.SHIELD_HITS;
+        this.audio?.chime();
+        this.addPoints(15, "Dalles");
+        this.card("🛡️", "BOUCLIER", `Absorbe les ${CFG.SHIELD_HITS} prochains coups`, "good");
+        break;
+      case "laser":
+        if (!this.hands.hasGun) {
+          this.giveItem("gun");
+          this.card("🔫", "PISTOLET LASER", "Une dalle t'offre une arme !", "good");
+        } else {
+          this.tripleT = 20;
+          this.audio?.chime();
+          this.addPoints(15, "Dalles");
+          this.card("🔱", "LASER TRIPLE", "Tes tirs partent en éventail pendant 20 s", "good");
+        }
+        break;
+      case "heal":
+        this.hp = Math.min(CFG.MAX_HP, this.hp + 30);
+        this.fx.u.heal.value = 1;
+        this.audio?.chime();
+        this.addPoints(15, "Dalles");
+        this.card("💚", "+30 VIE", "Une dalle de soin !", "good");
+        break;
+    }
   }
 
   private doTeleport() {
@@ -789,7 +951,10 @@ export class Engine {
     if (this.furyT > 0) status.push({ id: "fury", label: "⚡ Fureur ×2", t: this.furyT, bad: false });
     if (this.tripleT > 0) status.push({ id: "tri", label: "🔱 Laser triple", t: this.tripleT, bad: false });
     let hint: string | null = null;
-    if (this.hoverDoor && Math.abs(this.hoverDoor.theta) < 0.3) hint = "🚪 Clic ou E : ouvrir la porte";
+    const nearDoor = !!this.hoverDoor && Math.abs(this.hoverDoor.theta) < 0.3;
+    if (nearDoor) hint = this.opts.touch ? "🚪 Appuie sur ✋ pour ouvrir" : "🚪 Clic ou E : ouvrir la porte";
+    else if (inDark && this.hands.hasFlashlight && !this.flashOn && this.opts.touch) hint = "🔦 Il fait noir : bouton 🔦";
+    else if (this.ghostNear > 0.4 && this.hands.hasFlashlight && !this.flashOn) hint = "👻 Braque ta lampe sur le fantôme !";
     else if (inDark && this.hands.hasFlashlight && !this.flashOn) hint = "🔦 Il fait noir : appuie sur F";
     this.opts.onHud({
       hp: Math.max(0, Math.round(this.hp)),
@@ -815,6 +980,9 @@ export class Engine {
       lowTime: this.timeLeft < CFG.LOW_TIME,
       inDark,
       robotsNear,
+      ghostsNear: this.ghosts.filter((g) => g.vis > 0.3 && g.hunting).length,
+      nearDoor,
+      difficulty: D.id,
     });
     drawMinimap(this.minimap, this.level, {
       px: this.pos.x,
@@ -827,6 +995,7 @@ export class Engine {
       flipped: this.flipT > 0,
       time: this.elapsed,
       robots: this.robots.filter((r) => !r.dead && r.ready && r.alert).map((r) => r.pos),
+      pads: this.pads.filter((p) => !p.used).map((p) => p.pos),
     });
   }
 
@@ -841,8 +1010,8 @@ export class Engine {
     const hp = Math.max(0, Math.round(this.hp));
     // détail du score : ce qui a été gagné en jeu + bonus de fin
     const breakdown: EndStats["breakdown"] = [];
-    for (const cat of ["Portes", "Bonus", "Murs détruits", "Robots", "Combos", "Pénalités"] as PointCat[]) {
-      const v = this.pointsBy.get(cat);
+    for (const cat of ["Portes", "Bonus", "Dalles", "Murs détruits", "Robots", "Fantômes", "Séquences secrètes", "Pénalités"] as PointCat[]) {
+      const v = Math.round(this.pointsBy.get(cat) ?? 0);
       if (v) breakdown.push({ label: cat, pts: v });
     }
     if (win) {
@@ -850,6 +1019,8 @@ export class Engine {
       breakdown.push({ label: `Temps restant (${tl} s × ${PTS.perSecondLeft})`, pts: tl * PTS.perSecondLeft });
       breakdown.push({ label: `Vie restante (${hp} × ${PTS.perHp})`, pts: hp * PTS.perHp });
     }
+    const sub = Math.max(0, Math.round(breakdown.reduce((s, b) => s + b.pts, 0)));
+    if (D.mult > 1 && sub > 0) breakdown.push({ label: `Bonus niveau ${D.label} (×${String(D.mult).replace(".", ",")})`, pts: Math.round(sub * (D.mult - 1)) });
     const score = Math.max(0, Math.round(breakdown.reduce((s, b) => s + b.pts, 0)));
     this.opts.onEnd({
       win,
@@ -866,6 +1037,7 @@ export class Engine {
       walls: this.walls,
       combos: [...this.combosFound],
       breakdown,
+      difficulty: D.id,
     });
   }
 }

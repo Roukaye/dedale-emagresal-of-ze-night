@@ -1,13 +1,20 @@
-// 🏆 Scores : GET = classement (meilleure partie de chaque joueur, top 7) · POST = enregistrer une partie.
+// 🏆 Scores
+// GET ?difficulty=easy|medium|hard → top 7 du niveau (meilleure partie de chaque joueur)
+// GET ?difficulty=all (défaut)     → classement GLOBAL (somme des meilleurs scores des 3 niveaux)
+// POST                              → enregistrer une partie
 import { NextResponse } from "next/server";
-import { addScore, getPlayer, leaderboard, rankOf } from "@/lib/db";
+import { DIFF_IDS, Diff, addScore, getPlayer, globalBoard, globalRankOf, leaderboard, rankOf } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
+const isDiff = (x: unknown): x is Diff => DIFF_IDS.includes(x as Diff);
+
 export async function GET(req: Request) {
-  const limit = Math.min(50, Math.max(1, Number(new URL(req.url).searchParams.get("limit")) || 7));
+  const q = new URL(req.url).searchParams;
+  const limit = Math.min(50, Math.max(1, Number(q.get("limit")) || 7));
+  const d = q.get("difficulty");
   try {
-    return NextResponse.json(await leaderboard(limit));
+    return NextResponse.json(isDiff(d) ? await leaderboard(d, limit) : await globalBoard(limit));
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Classement indisponible" }, { status: 503 });
@@ -25,8 +32,9 @@ export async function POST(req: Request) {
   }
   const player = await getPlayer(String(body.playerId ?? ""));
   if (!player) return NextResponse.json({ error: "Compte inconnu — reconnecte-toi" }, { status: 401 });
+  if (!isDiff(body.difficulty)) return NextResponse.json({ error: "Niveau invalide" }, { status: 400 });
   const entry = {
-    score: num(body.score, 100000),
+    score: num(body.score, 200000),
     time: num(body.time, 3600),
     doors: num(body.doors, 100),
     clicks: num(body.clicks, 100000),
@@ -36,10 +44,12 @@ export async function POST(req: Request) {
     combos: num(body.combos, 10),
     hp: num(body.hp, 100),
     win: Boolean(body.win),
+    difficulty: body.difficulty,
   };
   try {
     const row = await addScore(player.id, entry);
-    return NextResponse.json({ ok: true, id: row.id, rank: await rankOf(entry.score) });
+    const g = await globalRankOf(player.id);
+    return NextResponse.json({ ok: true, id: row.id, rank: await rankOf(entry.score, entry.difficulty), globalRank: g.rank, globalScore: g.total });
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "Enregistrement impossible" }, { status: 503 });

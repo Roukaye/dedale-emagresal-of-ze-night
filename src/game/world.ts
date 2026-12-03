@@ -1,6 +1,7 @@
 // 🧱 Le décor : murs (InstancedMesh), sol, plafond, lampes qui vacillent, sortie, pool de lumières.
 import * as THREE from "three";
-import { C, GRID, Level, TILE, WALL_H, key } from "./level";
+import { C, Level, TILE, WALL_H, key } from "./level";
+import { D } from "./difficulty";
 import { CFG } from "./config";
 import { mergeByMaterial } from "./merge";
 import { ceilingTexture, concreteTexture, crackedTexture, floorTexture } from "./textures";
@@ -75,8 +76,8 @@ export class World {
     };
     const solid: [number, number][] = [];
     const brk: [number, number][] = [];
-    for (let y = 0; y < GRID; y++)
-      for (let x = 0; x < GRID; x++) {
+    for (let y = 0; y < g.length; y++)
+      for (let x = 0; x < g.length; x++) {
         if (g[y][x] === C.WALL && near(x, y)) solid.push([x, y]);
         if (g[y][x] === C.BREAKABLE) brk.push([x, y]);
       }
@@ -120,6 +121,7 @@ export class World {
   }
 
   private buildFloorCeiling() {
+    const GRID = this.level.grid.length;
     const size = GRID * TILE;
     const ft = floorTexture();
     ft.repeat.set(GRID, GRID);
@@ -233,8 +235,8 @@ export class World {
     const g = this.level.grid;
     let seed = 42;
     const r = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
-    for (let y = 1; y < GRID - 1; y++)
-      for (let x = 1; x < GRID - 1; x++) {
+    for (let y = 1; y < g.length - 1; y++)
+      for (let x = 1; x < g.length - 1; x++) {
         if (g[y][x] !== C.FLOOR) continue;
         const p = tileCenter(x, y);
         // tuyaux le long des couloirs horizontaux
@@ -263,9 +265,9 @@ export class World {
     const neon = new THREE.Group();
     const geoX = new THREE.BoxGeometry(TILE, 0.05, 0.03);
     const geoZ = new THREE.BoxGeometry(0.03, 0.05, TILE);
-    const half = GRID / 2;
-    for (let y = 1; y < GRID - 1; y++)
-      for (let x = 1; x < GRID - 1; x++) {
+    const half = g.length / 2;
+    for (let y = 1; y < g.length - 1; y++)
+      for (let x = 1; x < g.length - 1; x++) {
         if (g[y][x] === C.WALL || this.level.dark.has(key(x, y))) continue;
         const mat = zoneMats[(x < half ? 0 : 1) + (y < half ? 0 : 2)];
         const p = tileCenter(x, y);
@@ -287,6 +289,7 @@ export class World {
 
   /** Flèches vertes au sol, à un carrefour sur deux du bon chemin : aide sans tout révéler. */
   private buildExitArrows() {
+    if (!D.arrows) return;
     const c = document.createElement("canvas");
     c.width = c.height = 128;
     const ctx = c.getContext("2d")!;
@@ -372,7 +375,7 @@ export class World {
       const fade = i >= this.pool.length - 1 ? 0.5 : 1;
       l.intensity = e.s.cur * fade;
     });
-    const targetHemi = inDark ? 0.06 : this.blackout > 0 ? 0.1 : 0.95;
+    const targetHemi = inDark ? 0.06 * Math.max(0.4, D.ambient) : this.blackout > 0 ? 0.1 * D.ambient : 0.95 * D.ambient;
     this.hemi.intensity += (targetHemi - this.hemi.intensity) * Math.min(1, dt * 3);
     this.exitRing.rotation.z += dt * 0.8;
   }

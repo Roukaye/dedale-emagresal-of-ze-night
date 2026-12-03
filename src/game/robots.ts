@@ -1,5 +1,6 @@
 // 🤖 Robots de laser game : patrouille → repère le joueur (ligne de vue) → s'approche et tire des lasers visibles.
 // Apparition "téléportée" (colonne de lumière), vol stationnaire fluide (pas de sauts), 3 tirs pour les abattre.
+import { D } from "./difficulty";
 import * as THREE from "three";
 import { bfs, C, Level } from "./level";
 import { CFG } from "./config";
@@ -13,7 +14,7 @@ const darkMat = new THREE.MeshStandardMaterial({ color: 0x1c2028, metalness: 0.7
 export class Robot {
   group = new THREE.Group();
   pos: THREE.Vector3;
-  hp: number = CFG.ROBOT_HP;
+  hp: number = D.robotHp;
   dead = false;
   alert = false;
   deathT = 0;
@@ -166,7 +167,7 @@ export class Robot {
       if (target.distanceTo(this.pos) < 0.25) this.path.shift();
       else {
         const dir = target.sub(this.pos).normalize();
-        speed = this.alert ? CFG.ROBOT_SPEED : CFG.ROBOT_SPEED * 0.45;
+        speed = this.alert ? D.robotSpeed : D.robotSpeed * 0.45;
         this.pos.addScaledVector(dir, speed * dt);
       }
     }
@@ -190,7 +191,7 @@ export class Robot {
     // tir
     this.fireCd -= dt;
     if (sees && dist < CFG.ROBOT_RANGE + 3 && this.fireCd <= 0) {
-      this.fireCd = CFG.ROBOT_FIRE_RATE * (0.8 + Math.random() * 0.4);
+      this.fireCd = D.robotFireRate * (0.8 + Math.random() * 0.4);
       const from = new THREE.Vector3(0.34, 1.35, 0.45).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.group.rotation.y).add(this.pos);
       const aim = new THREE.Vector3(player.x, 1.35, player.z);
       // légère imprécision → on peut esquiver en bougeant
@@ -242,7 +243,7 @@ export class Bolt implements Transient {
     const dx = this.pos.x - ctx.player.x;
     const dz = this.pos.z - ctx.player.z;
     if (dx * dx + dz * dz < 0.42 * 0.42 && this.pos.y > 0.3 && this.pos.y < 2) {
-      ctx.damage(CFG.ROBOT_DMG, "Touché par un laser !");
+      ctx.damage(D.robotDmg, "Touché par un laser !");
       this.done = true;
       return;
     }

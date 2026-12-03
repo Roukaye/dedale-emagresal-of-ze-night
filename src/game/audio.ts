@@ -1,7 +1,44 @@
 // 🔊 Moteur audio 100 % procédural (Web Audio) : ambiance d'horreur, musique, bruitages.
 // Aucun fichier → aucun problème de droits, chargement instantané.
 
+import type { Mood } from "./difficulty";
+
 type Opt = { vol?: number; pan?: number };
+
+/** Petit WAV muet (généré) pour l'astuce iOS du mode lecture. */
+let silentUrl: string | null = null;
+function silentWavUrl() {
+  if (silentUrl) return silentUrl;
+  const sr = 8000;
+  const n = 800;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const w = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i));
+  };
+  w(0, "RIFF");
+  v.setUint32(4, 36 + n * 2, true);
+  w(8, "WAVE");
+  w(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  w(36, "data");
+  v.setUint32(40, n * 2, true);
+  silentUrl = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+  return silentUrl;
+}
+
+/** Un seul moteur audio pour toute la session (iOS limite les AudioContext). */
+let shared: Audio | null = null;
+export function getAudio() {
+  shared ??= new Audio();
+  return shared;
+}
 
 export class Audio {
   ctx: AudioContext;
@@ -22,6 +59,18 @@ export class Audio {
   private musicTimer = 0;
   private chordIdx = 0;
   private droneFilter?: BiquadFilterNode;
+  private ambBus?: GainNode;
+  private amb: AudioScheduledSourceNode[] = [];
+  private ambOn = false;
+  private mood: Mood = "fun";
+  private nextStep = 0;
+  private step = 0;
+  private moanTimer = 30;
+  private stingTimer = 60;
+  private boxTimer = 4;
+  private scrapeTimer = 18;
+  private unlocked = false;
+  private keepAlive?: HTMLAudioElement;
   muted = false;
 
   constructor() {
@@ -60,7 +109,7 @@ export class Audio {
   }
 
   resume() {
-    if (this.ctx.state !== "running") void this.ctx.resume();
+    if (this.ctx.state !== "running") void this.ctx.resume().catch(() => {});
   }
 
   setMuted(m: boolean) {
@@ -115,30 +164,114 @@ export class Audio {
     return o;
   }
 
+  // ───────────────────────── Déblocage audio (iPhone / Safari / Chrome mobile) ─────────────────────────
+  /**
+   * À appeler dans un geste utilisateur (toucher / clic / touche).
+   * - reprend l'AudioContext (Safari le crée "suspended" ou "interrupted")
+   * - joue un buffer muet (déblocage historique iOS)
+   * - lance un <audio> muet en boucle : sur iPhone, ça fait passer la page en mode "lecture",
+   *   donc le son du jeu sort même si le bouton silencieux est activé.
+   */
+  unlock() {
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession) nav.audioSession.type = "playback";
+    } catch {
+      /* ignore */
+    }
+    if (this.ctx.state !== "running") void this.ctx.resume().catch(() => {});
+    if (!this.unlocked) {
+      this.unlocked = true;
+      const b = this.ctx.createBuffer(1, 1, 22050);
+      const s = this.ctx.createBufferSource();
+      s.buffer = b;
+      s.connect(this.ctx.destination);
+      s.start(0);
+      try {
+        const el = document.createElement("audio");
+        el.src = silentWavUrl();
+        el.loop = true;
+        el.setAttribute("playsinline", "");
+        el.setAttribute("x-webkit-airplay", "deny");
+        el.preload = "auto";
+        void el.play().catch(() => {});
+        this.keepAlive = el;
+      } catch {
+        /* ignore */
+      }
+    } else if (this.keepAlive?.paused) void this.keepAlive.play().catch(() => {});
+  }
+
+  /** Onglet caché → on suspend (batterie) ; visible → on reprend. */
+  visibility(visible: boolean) {
+    if (visible) {
+      void this.ctx.resume().catch(() => {});
+      if (this.keepAlive?.paused) void this.keepAlive.play().catch(() => {});
+    } else void this.ctx.suspend().catch(() => {});
+  }
+
+  setMood(m: Mood) {
+    this.mood = m;
+    this.music.gain.setTargetAtTime(m === "horror" ? 0.4 : m === "tense" ? 0.34 : 0.3, this.t, 0.5);
+    this.reverbSend.gain.value = m === "horror" ? 0.75 : m === "tense" ? 0.6 : 0.45;
+  }
+
   // ───────────────────────── Ambiance continue ─────────────────────────
-  startAmbience() {
+  private track<T extends AudioScheduledSourceNode>(n: T) {
+    this.amb.push(n);
+    return n;
+  }
+
+  stopAmbience() {
     const t = this.t;
-    // Drone grave désaccordé
+    this.ambBus?.gain.setTargetAtTime(0, t, 0.15);
+    const nodes = this.amb;
+    this.amb = [];
+    setTimeout(() => nodes.forEach((n) => { try { n.stop(); } catch { /* déjà arrêté */ } }), 600);
+    this.growlGain = this.fireGain = this.creakGain = undefined;
+    this.creakOsc = undefined;
+    this.ambOn = false;
+  }
+
+  startAmbience() {
+    if (this.ambOn) this.stopAmbience();
+    this.ambOn = true;
+    const t = this.t;
+    const m = this.mood;
+    this.ambBus = this.ctx.createGain();
+    this.ambBus.gain.value = 1;
+    this.ambBus.connect(this.music);
+    this.nextStep = t + 0.3;
+    this.step = 0;
+    this.chordIdx = 0;
+    this.whisperTimer = m === "horror" ? 10 : m === "tense" ? 25 : 1e9;
+    this.moanTimer = m === "horror" ? 14 : m === "tense" ? 35 : 1e9;
+    this.stingTimer = m === "horror" ? 45 : 1e9;
+    this.boxTimer = 4;
+    this.scrapeTimer = 18;
+
+    // Drone grave (léger en Facile, dissonant en Difficile)
     const droneG = this.ctx.createGain();
     droneG.gain.value = 0;
-    droneG.gain.linearRampToValueAtTime(0.12, t + 4);
+    droneG.gain.linearRampToValueAtTime(m === "horror" ? 0.22 : m === "tense" ? 0.11 : 0.045, t + 4);
     this.droneFilter = this.ctx.createBiquadFilter();
     this.droneFilter.type = "lowpass";
-    this.droneFilter.frequency.value = 180;
-    droneG.connect(this.droneFilter).connect(this.music);
-    for (const f of [41.2, 41.7, 61.7, 82.1]) {
-      const o = this.ctx.createOscillator();
-      o.type = "sawtooth";
+    this.droneFilter.frequency.value = m === "fun" ? 240 : 180;
+    droneG.connect(this.droneFilter).connect(this.ambBus);
+    const freqs = m === "horror" ? [41.2, 43.65, 61.7, 65.4, 92.5] : m === "tense" ? [41.2, 41.7, 61.7, 82.1] : [55, 82.4, 110];
+    for (const f of freqs) {
+      const o = this.track(this.ctx.createOscillator());
+      o.type = m === "fun" ? "triangle" : "sawtooth";
       o.frequency.value = f;
       const g = this.ctx.createGain();
       g.gain.value = f > 60 ? 0.35 : 0.6;
       o.connect(g).connect(droneG);
       o.start();
     }
-    const lfo = this.ctx.createOscillator();
-    lfo.frequency.value = 0.07;
+    const lfo = this.track(this.ctx.createOscillator());
+    lfo.frequency.value = m === "horror" ? 0.13 : 0.07;
     const lfoG = this.ctx.createGain();
-    lfoG.gain.value = 90;
+    lfoG.gain.value = m === "horror" ? 140 : 90;
     lfo.connect(lfoG).connect(this.droneFilter.frequency);
     lfo.start();
 
@@ -148,39 +281,40 @@ export class Audio {
     wind.frequency.value = 400;
     wind.Q.value = 0.8;
     const windG = this.ctx.createGain();
-    windG.gain.value = 0.05;
-    const s = this.ctx.createBufferSource();
+    windG.gain.value = m === "horror" ? 0.09 : m === "tense" ? 0.05 : 0.025;
+    const s = this.track(this.ctx.createBufferSource());
     s.buffer = this.noiseBuf;
     s.loop = true;
-    s.connect(wind).connect(windG).connect(this.music);
+    s.connect(wind).connect(windG).connect(this.ambBus);
     s.start();
-    const wl = this.ctx.createOscillator();
+    const wl = this.track(this.ctx.createOscillator());
     wl.frequency.value = 0.11;
     const wlg = this.ctx.createGain();
     wlg.gain.value = 260;
     wl.connect(wlg).connect(wind.frequency);
     wl.start();
 
-    // Grognement de monstre (volume piloté par la distance)
+    // Présence (fantôme / danger proche) : souffle grave piloté par la distance
     this.growlGain = this.ctx.createGain();
     this.growlGain.gain.value = 0;
     const gf = this.ctx.createBiquadFilter();
     gf.type = "lowpass";
     gf.frequency.value = 300;
-    const go = this.ctx.createOscillator();
+    const go = this.track(this.ctx.createOscillator());
     go.type = "sawtooth";
     go.frequency.value = 55;
-    const gl = this.ctx.createOscillator();
-    gl.frequency.value = 7;
+    const gl = this.track(this.ctx.createOscillator());
+    gl.frequency.value = 5;
     const glg = this.ctx.createGain();
-    glg.gain.value = 18;
+    glg.gain.value = 14;
     gl.connect(glg).connect(go.frequency);
-    const gn = this.ctx.createBufferSource();
+    const gn = this.track(this.ctx.createBufferSource());
     gn.buffer = this.noiseBuf;
     gn.loop = true;
     const gnf = this.ctx.createBiquadFilter();
     gnf.type = "bandpass";
-    gnf.frequency.value = 220;
+    gnf.frequency.value = 700;
+    gnf.Q.value = 3;
     gn.connect(gnf).connect(this.growlGain);
     go.connect(gf).connect(this.growlGain);
     this.growlGain.connect(this.sfx);
@@ -194,7 +328,7 @@ export class Audio {
     const ff = this.ctx.createBiquadFilter();
     ff.type = "lowpass";
     ff.frequency.value = 900;
-    const fn = this.ctx.createBufferSource();
+    const fn = this.track(this.ctx.createBufferSource());
     fn.buffer = this.noiseBuf;
     fn.loop = true;
     fn.connect(ff).connect(this.fireGain).connect(this.sfx);
@@ -207,10 +341,10 @@ export class Audio {
     this.creakFilter.type = "bandpass";
     this.creakFilter.Q.value = 9;
     this.creakFilter.frequency.value = 900;
-    this.creakOsc = this.ctx.createOscillator();
+    this.creakOsc = this.track(this.ctx.createOscillator());
     this.creakOsc.type = "sawtooth";
     this.creakOsc.frequency.value = 110;
-    const cm = this.ctx.createOscillator();
+    const cm = this.track(this.ctx.createOscillator());
     cm.type = "square";
     cm.frequency.value = 23;
     const cmg = this.ctx.createGain();
@@ -223,29 +357,65 @@ export class Audio {
 
   /** Appelé chaque frame. */
   update(dt: number, s: { lowTime: boolean; danger: number; monsterNear: number; fire: number; creak: number; dark: boolean }) {
+    if (!this.ambOn) return;
     const t = this.t;
-    // Musique : accords mineurs lents (pads) + notes de "boîte à musique" désaccordée
-    this.musicTimer -= dt;
-    if (this.musicTimer <= 0) {
-      this.musicTimer = 7.5;
-      this.pad();
-    }
-    if (Math.random() < dt * 0.22) this.musicBox();
+    const m = this.mood;
 
-    // Chuchotements
-    this.whisperTimer -= dt;
+    // ── Musique rythmée (Facile = synthwave laser game, Moyen = pulsation tendue) ──
+    if (m !== "horror") {
+      const bpm = (m === "fun" ? 108 : 94) * (s.lowTime ? 1.18 : 1);
+      const eighth = 60 / bpm / 2;
+      if (this.nextStep < t) this.nextStep = t + 0.05;
+      while (this.nextStep < t + 0.25) {
+        this.seqStep(this.step, this.nextStep, eighth);
+        this.step++;
+        this.nextStep += eighth;
+      }
+    } else {
+      // ── Horreur : nappes dissonantes, boîte à musique désaccordée, cris lointains ──
+      this.musicTimer -= dt;
+      if (this.musicTimer <= 0) {
+        this.musicTimer = 9;
+        this.pad();
+      }
+      this.boxTimer -= dt;
+      if (this.boxTimer <= 0) {
+        this.boxTimer = 3 + Math.random() * 6;
+        this.musicBox();
+      }
+      this.stingTimer -= dt;
+      if (this.stingTimer <= 0) {
+        this.stingTimer = 40 + Math.random() * 35;
+        this.stinger(0.55);
+      }
+    }
+
+    // Chuchotements / gémissements / raclements
+    this.whisperTimer -= dt * (s.dark ? 1.6 : 1);
     if (this.whisperTimer <= 0) {
-      this.whisperTimer = 25 + Math.random() * 20 - (s.dark ? 8 : 0);
+      this.whisperTimer = m === "horror" ? 12 + Math.random() * 14 : 32 + Math.random() * 20;
       this.whisper();
     }
+    this.moanTimer -= dt;
+    if (this.moanTimer <= 0) {
+      this.moanTimer = m === "horror" ? 14 + Math.random() * 14 : 40 + Math.random() * 25;
+      this.moan(m === "horror" ? 1 : 0.5);
+    }
+    if (m !== "fun") {
+      this.scrapeTimer -= dt;
+      if (this.scrapeTimer <= 0) {
+        this.scrapeTimer = 16 + Math.random() * 20;
+        this.scrape();
+      }
+    }
 
-    // Battement de cœur : plus rapide si danger / fin du temps
-    const bpm = s.lowTime ? 130 : s.danger > 0.3 ? 70 + s.danger * 60 : 0;
+    // Battement de cœur : danger / fin du temps (permanent et lent en Difficile)
+    const bpm = s.lowTime ? 130 : s.danger > 0.3 ? 70 + s.danger * 60 : m === "horror" ? 52 : 0;
     if (bpm > 0) {
       this.heartTimer -= dt;
       if (this.heartTimer <= 0) {
         this.heartTimer = 60 / bpm;
-        this.heartbeat(0.5 + s.danger * 0.5);
+        this.heartbeat((m === "horror" && s.danger < 0.3 && !s.lowTime ? 0.35 : 0.5) + s.danger * 0.5);
       }
     }
     if (s.lowTime) {
@@ -255,7 +425,7 @@ export class Audio {
         this.tick();
       }
     }
-    this.growlGain?.gain.setTargetAtTime(s.monsterNear * 0.5, t, 0.2);
+    this.growlGain?.gain.setTargetAtTime(s.monsterNear * 0.55, t, 0.2);
     this.fireGain?.gain.setTargetAtTime(s.fire * 0.6, t, 0.08);
     if (this.creakGain && this.creakOsc && this.creakFilter) {
       const c = Math.min(1, s.creak);
@@ -263,54 +433,224 @@ export class Audio {
       this.creakOsc.frequency.setTargetAtTime(70 + c * 120 + Math.random() * 25, t, 0.05);
       this.creakFilter.frequency.setTargetAtTime(600 + c * 1300, t, 0.05);
     }
-    if (this.droneFilter) this.droneFilter.frequency.setTargetAtTime(s.lowTime ? 420 : 180, t, 1);
+    if (this.droneFilter) this.droneFilter.frequency.setTargetAtTime(s.lowTime ? 420 : m === "fun" ? 240 : 180, t, 1);
   }
 
-  private pad() {
-    // la mineur → fa → ré mineur → mi (cadence sombre)
-    const chords = [
-      [110, 130.8, 164.8],
-      [87.3, 110, 130.8],
-      [73.4, 87.3, 110],
-      [82.4, 103.8, 123.5],
-    ];
-    const ch = chords[this.chordIdx++ % chords.length];
-    const t = this.t;
-    for (const f of ch) {
-      for (const det of [-4, 4]) {
+  /** Un pas (croche) du séquenceur : batterie + basse + arpège + accords. */
+  private seqStep(i: number, at: number, eighth: number) {
+    const fun = this.mood === "fun";
+    const bar = Math.floor(i / 8);
+    const pos = i % 8;
+    // progressions : Facile = la m · fa · do · sol (lumineux) ; Moyen = la m · fa · ré m · mi (tendu)
+    const roots = fun ? [110, 87.31, 130.81, 98] : [110, 87.31, 73.42, 82.41];
+    const thirds = fun ? [1.189, 1.26, 1.26, 1.26] : [1.189, 1.26, 1.189, 1.26];
+    const root = roots[bar % 4];
+    if (pos === 0) this.chordAt(root, thirds[bar % 4], at, eighth * 8);
+    // batterie
+    if (pos % 4 === 0) this.kick(at, fun ? 0.55 : 0.6);
+    if (fun && pos % 2 === 1) this.hat(at, pos === 3 || pos === 7 ? 0.09 : 0.05);
+    if (!fun && pos === 4 && bar % 2 === 1) this.hat(at, 0.06);
+    if (fun && (pos === 4)) this.snare(at, 0.18);
+    // basse
+    if (fun ? pos % 2 === 0 : true) this.bass(pos === 0 || pos === 3 || pos === 6 ? root / 2 : root, at, eighth * (fun ? 1.6 : 0.9), fun ? 0.16 : 0.13);
+    // arpège
+    if (fun || bar % 2 === 1) {
+      const steps = [1, thirds[bar % 4], 1.498, 2, 1.498, thirds[bar % 4], 2, 2.52];
+      this.pluck(root * 2 * steps[pos], at, fun ? 0.032 : 0.024, fun ? 2200 : 1300);
+    }
+  }
+
+  private chordAt(root: number, third: number, at: number, dur: number) {
+    for (const mult of [2, 2 * third, 3]) {
+      for (const det of [-6, 6]) {
         const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(0.06, t + 2.5);
-        g.gain.linearRampToValueAtTime(0.0001, t + 8);
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.linearRampToValueAtTime(this.mood === "fun" ? 0.03 : 0.04, at + dur * 0.3);
+        g.gain.linearRampToValueAtTime(0.0001, at + dur);
         const fl = this.ctx.createBiquadFilter();
         fl.type = "lowpass";
-        fl.frequency.value = 700;
-        g.connect(fl).connect(this.music);
-        const o = this.osc("triangle", f * 2, 8, g, t);
+        fl.frequency.value = this.mood === "fun" ? 1400 : 800;
+        g.connect(fl).connect(this.ambBus ?? this.music);
+        const o = this.osc("sawtooth", root * mult, dur, g, at);
         o.detune.value = det;
       }
     }
   }
 
-  /** Arpège synthwave (ambiance laser game) calé sur l'accord en cours. */
-  private arp() {
-    const roots = [220, 174.6, 146.8, 164.8];
-    const r = roots[(this.chordIdx + 3) % 4];
-    const steps = [1, 1.189, 1.498, 2, 1.498, 1.189];
-    const t = this.t;
-    steps.forEach((m, i) => {
-      const g = this.ctx.createGain();
-      this.env(g, 0.035, 0.005, 0.22, t + i * 0.16);
-      const f = this.ctx.createBiquadFilter();
-      f.type = "lowpass";
-      f.frequency.value = 1800;
-      g.connect(f).connect(this.music);
-      this.osc("square", r * m * 2, 0.3, g, t + i * 0.16);
-    });
+  private kick(at: number, v: number) {
+    const g = this.ctx.createGain();
+    g.connect(this.ambBus ?? this.music);
+    this.env(g, v, 0.002, 0.32, at);
+    const o = this.osc("sine", 150, 0.35, g, at);
+    o.frequency.setValueAtTime(150, at);
+    o.frequency.exponentialRampToValueAtTime(42, at + 0.28);
   }
 
+  private hat(at: number, v: number) {
+    const f = this.ctx.createBiquadFilter();
+    f.type = "highpass";
+    f.frequency.value = 7500;
+    const g = this.ctx.createGain();
+    this.env(g, v, 0.001, 0.05, at);
+    f.connect(g).connect(this.ambBus ?? this.music);
+    this.noise(0.08, f, at);
+  }
+
+  private snare(at: number, v: number) {
+    const f = this.ctx.createBiquadFilter();
+    f.type = "bandpass";
+    f.frequency.value = 1800;
+    f.Q.value = 0.7;
+    const g = this.ctx.createGain();
+    this.env(g, v, 0.001, 0.16, at);
+    f.connect(g).connect(this.ambBus ?? this.music);
+    this.noise(0.2, f, at);
+  }
+
+  private bass(f: number, at: number, dur: number, v: number) {
+    const g = this.ctx.createGain();
+    this.env(g, v, 0.004, dur, at);
+    const fl = this.ctx.createBiquadFilter();
+    fl.type = "lowpass";
+    fl.frequency.setValueAtTime(900, at);
+    fl.frequency.exponentialRampToValueAtTime(160, at + dur);
+    g.connect(fl).connect(this.ambBus ?? this.music);
+    this.osc("sawtooth", f, dur, g, at);
+  }
+
+  private pluck(f: number, at: number, v: number, cut: number) {
+    const g = this.ctx.createGain();
+    this.env(g, v, 0.004, 0.24, at);
+    const fl = this.ctx.createBiquadFilter();
+    fl.type = "lowpass";
+    fl.frequency.value = cut;
+    g.connect(fl).connect(this.ambBus ?? this.music);
+    this.osc("square", f, 0.3, g, at);
+  }
+
+  private pad() {
+    // nappe dissonante (accords diminués qui glissent)
+    const chords = [
+      [110, 130.8, 155.6],
+      [103.8, 123.5, 146.8],
+      [98, 116.5, 138.6],
+      [92.5, 110, 130.8],
+    ];
+    const ch = chords[this.chordIdx++ % chords.length];
+    const t = this.t;
+    for (const f of ch) {
+      for (const det of [-9, 9]) {
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.05, t + 3);
+        g.gain.linearRampToValueAtTime(0.0001, t + 9.5);
+        const fl = this.ctx.createBiquadFilter();
+        fl.type = "lowpass";
+        fl.frequency.value = 600;
+        g.connect(fl).connect(this.ambBus ?? this.music);
+        const o = this.osc("triangle", f * 2, 9.5, g, t);
+        o.detune.value = det;
+        o.frequency.linearRampToValueAtTime(f * 2 * 0.985, t + 9.5);
+      }
+    }
+  }
+
+  /** Boîte à musique désaccordée (Difficile). */
   private musicBox() {
-    this.arp();
+    const scale = [523.3, 554.4, 622.3, 698.5, 739.9, 830.6, 932.3, 1046.5];
+    const t = this.t;
+    const n = 1 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < n; i++) {
+      const at = t + i * 0.42;
+      const f = scale[Math.floor(Math.random() * scale.length)] * (Math.random() < 0.5 ? 1 : 0.5);
+      const g = this.ctx.createGain();
+      this.env(g, 0.07, 0.003, 1.8, at);
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.random() * 1.6 - 0.8;
+      g.connect(p).connect(this.ambBus ?? this.music);
+      const o = this.osc("sine", f, 1.9, g, at);
+      o.detune.value = (Math.random() - 0.5) * 60;
+      const o2 = this.osc("sine", f * 3.01, 0.8, g, at);
+      o2.detune.value = 8;
+    }
+  }
+
+  /** Gémissement lointain (fantômes). */
+  moan(v = 1) {
+    const t = this.t;
+    const g = this.out({ vol: 0.16 * v, pan: Math.random() * 2 - 1 });
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(1, t + 0.8);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 3.2);
+    const f = this.ctx.createBiquadFilter();
+    f.type = "bandpass";
+    f.frequency.value = 700;
+    f.Q.value = 4;
+    f.connect(g);
+    const base = 180 + Math.random() * 90;
+    const o = this.osc("sawtooth", base, 3.2, f, t);
+    o.frequency.linearRampToValueAtTime(base * 1.25, t + 1.2);
+    o.frequency.linearRampToValueAtTime(base * 0.8, t + 3.1);
+    const vib = this.ctx.createOscillator();
+    vib.frequency.value = 5.5;
+    const vg = this.ctx.createGain();
+    vg.gain.value = 6;
+    vib.connect(vg).connect(o.frequency);
+    vib.start(t);
+    vib.stop(t + 3.3);
+  }
+
+  /** Raclement métallique lointain (robots dans les murs). */
+  scrape() {
+    const t = this.t;
+    const g = this.out({ vol: 0.12, pan: Math.random() * 2 - 1 });
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(1, t + 0.4);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 2.2);
+    const f = this.ctx.createBiquadFilter();
+    f.type = "bandpass";
+    f.Q.value = 18;
+    f.frequency.setValueAtTime(900, t);
+    f.frequency.linearRampToValueAtTime(1500 + Math.random() * 800, t + 2);
+    f.connect(g);
+    this.noise(2.2, f, t);
+  }
+
+  /** Dalle électrique. */
+  zap() {
+    const t = this.t;
+    const g = this.out({ vol: 0.4 });
+    this.env(g, 1, 0.002, 0.5);
+    for (let i = 0; i < 3; i++) {
+      const o = this.osc("square", 60 + i * 37, 0.5, g, t);
+      o.frequency.setValueAtTime(60 + i * 37, t);
+      o.frequency.linearRampToValueAtTime(30, t + 0.5);
+    }
+    const f = this.ctx.createBiquadFilter();
+    f.type = "highpass";
+    f.frequency.value = 3000;
+    const ng = this.out({ vol: 0.3 });
+    this.env(ng, 1, 0.001, 0.35);
+    f.connect(ng);
+    this.noise(0.4, f);
+  }
+
+  /** Fantôme chassé par la lampe : souffle qui s'envole. */
+  ghostBanish() {
+    const t = this.t;
+    const g = this.out({ vol: 0.3 });
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(1, t + 0.1);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+    const o = this.osc("sine", 300, 1.4, g, t);
+    o.frequency.exponentialRampToValueAtTime(1800, t + 1.3);
+    const f = this.ctx.createBiquadFilter();
+    f.type = "bandpass";
+    f.frequency.setValueAtTime(600, t);
+    f.frequency.exponentialRampToValueAtTime(4000, t + 1.2);
+    f.connect(g);
+    this.noise(1.4, f, t);
+    setTimeout(() => this.chime(true), 300);
   }
 
   // ───── sons "fun" ─────
