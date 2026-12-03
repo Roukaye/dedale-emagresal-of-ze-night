@@ -16,6 +16,20 @@ const LS_USER = "dedale-user";
 const LS_LEVEL = "dedale-level";
 const LEVELS: Difficulty[] = ["easy", "medium", "hard"];
 
+/** Connexion par pseudo (crée le compte s'il n'existe pas) ; met à jour le navigateur. */
+async function relogin(username: string): Promise<UserInfo | null> {
+  try {
+    const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username }) });
+    const j = (await r.json()) as { player?: UserInfo };
+    if (!r.ok || !j.player) return null;
+    const u = { id: j.player.id, username: j.player.username };
+    localStorage.setItem(LS_USER, JSON.stringify(u));
+    return u;
+  } catch {
+    return null;
+  }
+}
+
 function detectTouch() {
   if (typeof window === "undefined") return false;
   return window.matchMedia("(pointer: coarse)").matches || (navigator.maxTouchPoints > 0 && window.matchMedia("(hover: none)").matches);
@@ -51,7 +65,11 @@ export default function GameShell() {
   useEffect(() => {
     try {
       const u = JSON.parse(localStorage.getItem(LS_USER) ?? "null") as UserInfo | null;
-      if (u?.id && u.username) setUser(u);
+      if (u?.id && u.username) {
+        setUser(u);
+        // resynchronise le compte avec la base (ex. compte créé avant l'arrivée de Supabase)
+        void relogin(u.username).then((fresh) => fresh && fresh.id !== u.id && setUser(fresh));
+      }
       const l = localStorage.getItem(LS_LEVEL);
       if (isDifficulty(l)) setLevel(l);
     } catch {
@@ -130,11 +148,21 @@ export default function GameShell() {
     if (phase !== "end" || !end || !user || submitted.current === end) return;
     submitted.current = end;
     setSaveErr(null);
-    fetch("/api/scores", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ playerId: user.id, ...end, combos: end.combos.length }),
-    })
+    const send = (playerId: string) =>
+      fetch("/api/scores", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...end, playerId, combos: end.combos.length }),
+      });
+    send(user.id)
+      .then(async (r) => {
+        if (r.status !== 401) return r;
+        // compte inconnu côté serveur → on le recrée avec le même pseudo et on renvoie la partie
+        const fresh = await relogin(user.username);
+        if (!fresh) return r;
+        setUser(fresh);
+        return send(fresh.id);
+      })
       .then(async (r) => {
         const j = (await r.json()) as { rank?: number; globalRank?: number; globalScore?: number; error?: string };
         if (!r.ok) throw new Error(j.error ?? "Erreur");
