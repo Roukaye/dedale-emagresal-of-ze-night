@@ -32,6 +32,7 @@ create table if not exists public.scores (
 alter table public.scores add column if not exists difficulty text not null default 'easy';
 create index if not exists scores_player_idx on public.scores (player_id, created_at desc);
 create index if not exists scores_score_idx on public.scores (score desc);
+create index if not exists scores_diff_idx on public.scores (difficulty, score desc);
 
 -- Classement : la meilleure partie de chaque joueur POUR CHAQUE NIVEAU
 -- (le classement global = somme des 3 meilleurs scores, calculé côté serveur)
@@ -47,3 +48,5 @@ order by s.player_id, s.difficulty, s.score desc, s.time asc;
 -- Sécurité : RLS activé sans politique publique → seul le serveur (clé service_role) lit/écrit.
 alter table public.players enable row level security;
 alter table public.scores enable row level security;
+grant select, insert, update, delete on public.players, public.scores to service_role;
+grant select on public.leaderboard to service_role;

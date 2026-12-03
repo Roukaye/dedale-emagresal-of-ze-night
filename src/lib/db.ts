@@ -50,8 +50,10 @@ export interface BoardRow extends ScoreInput {
   games: number;
 }
 
-const SB_URL = process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL;
-const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+// L'intégration Vercel ↔ Supabase peut ajouter un préfixe (ex. STORAGE_SUPABASE_URL) : on accepte les deux.
+const envEnding = (suffix: string) => process.env[suffix] ?? Object.entries(process.env).find(([k, v]) => k.endsWith(`_${suffix}`) && v)?.[1];
+const SB_URL = (envEnding("SUPABASE_URL") ?? envEnding("NEXT_PUBLIC_SUPABASE_URL"))?.replace(/\/+$/, "");
+const SB_KEY = envEnding("SUPABASE_SERVICE_ROLE_KEY") ?? envEnding("SUPABASE_SECRET_KEY");
 export const usingSupabase = Boolean(SB_URL && SB_KEY);
 
 /** Pseudo valide : 2 à 16 caractères, lettres / chiffres / _ - . */
@@ -69,7 +71,8 @@ async function sb<T>(pathAndQuery: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: {
       apikey: SB_KEY!,
-      Authorization: `Bearer ${SB_KEY}`,
+      // ancienne clé (JWT « service_role ») → Bearer ; nouvelle clé « sb_secret_… » → apikey seul
+      ...(SB_KEY!.startsWith("eyJ") ? { Authorization: `Bearer ${SB_KEY}` } : {}),
       "Content-Type": "application/json",
       Prefer: "return=representation",
       ...(init.headers ?? {}),
