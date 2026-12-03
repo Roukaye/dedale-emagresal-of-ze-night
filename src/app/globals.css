@@ -17,7 +17,7 @@ button { font-family: inherit; cursor: pointer; }
 .stage canvas { display: block; width: 100%; height: 100%; }
 
 /* ───────── HUD ───────── */
-.hud { position: absolute; inset: 0; pointer-events: none; user-select: none; text-shadow: 0 1px 3px #000; }
+.hud { position: absolute; inset: 0; z-index: 9; pointer-events: none; user-select: none; text-shadow: 0 1px 3px #000; }
 .hud-tl { position: absolute; top: 18px; left: 18px; width: 260px; }
 .bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .bar .ico { width: 20px; text-align: center; }
@@ -269,4 +269,23 @@ kbd { display: inline-block; min-width: 22px; padding: 0 5px; border: 1px solid 
   .records { grid-template-columns: repeat(2, 1fr); }
   .score { font-size: 54px; }
   .pause h2 { font-size: 52px; }
+}
+/* HUD au-dessus de la couche tactile : seuls les boutons captent le toucher, le reste laisse passer */
+.hud-btns button, .hud-btns .lvl-badge { pointer-events: auto; touch-action: manipulation; }
+button.lvl-badge { font-family: inherit; cursor: pointer; }
+.is-touch .hbtn, .is-touch .lvl-badge { min-height: 34px; min-width: 40px; padding: 4px 12px; }
+.is-touch .hud-map { pointer-events: auto; cursor: pointer; }
+.pause-menu { display: flex; flex-direction: column; gap: 10px; align-items: center; margin-top: 16px; }
+.pause-menu button { min-width: 240px; padding: 12px 20px; font-size: 16px; letter-spacing: 1px; border-radius: 10px; touch-action: manipulation; }
+.pause-menu .resume { background: var(--green); color: #031a0a; border: none; box-shadow: 0 0 22px rgba(61, 255, 122, 0.5); }
+.pause-menu .alt { background: rgba(8, 12, 24, 0.85); color: #fff; border: 1px solid rgba(255, 255, 255, 0.4); }
+.pause-levels { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.pause-levels button { min-width: 0; padding: 10px 14px; font-size: 14px; background: rgba(8, 12, 24, 0.85); color: var(--lc); border: 2px solid var(--lc); border-radius: 10px; }
+.pause-levels button.on { background: color-mix(in srgb, var(--lc) 22%, transparent); }
+.overlay.pause-ov { cursor: default; background: rgba(0, 0, 0, 0.72); }
+.is-paused .fx-card { display: none; }
+@media (max-height: 560px) {
+  .pause-ov .pause h2 { font-size: 34px; margin: 0; }
+  .pause-menu { margin-top: 6px; gap: 8px; }
+  .pause-menu button { padding: 9px 18px; font-size: 15px; }
 }

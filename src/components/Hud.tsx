@@ -6,7 +6,7 @@ import { DIFFS } from "@/game/difficulty";
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-export default function Hud({ s, mapRef, touch, onHelp, onPause }: { s: HudState | null; mapRef: React.RefObject<HTMLCanvasElement | null>; touch: boolean; onHelp: () => void; onPause: () => void }) {
+export default function Hud({ s, mapRef, touch, onHelp, onPause, onMap }: { s: HudState | null; mapRef: React.RefObject<HTMLCanvasElement | null>; touch: boolean; onHelp: () => void; onPause: () => void; onMap: () => void }) {
   return (
     <div className="hud">
       {s && (
@@ -30,9 +30,9 @@ export default function Hud({ s, mapRef, touch, onHelp, onPause }: { s: HudState
               <span title="Robots abattus">🤖 {s.kills}</span>
             </div>
             <div className="hud-btns">
-              <span className="lvl-badge" style={{ color: DIFFS[s.difficulty].color }}>
+              <button className="lvl-badge" style={{ color: DIFFS[s.difficulty].color }} onClick={onPause} onPointerDown={(e) => e.stopPropagation()} title="Changer de niveau">
                 {DIFFS[s.difficulty].icon} {DIFFS[s.difficulty].label}
-              </span>
+              </button>
               <button className="hbtn" onClick={onHelp} onPointerDown={(e) => e.stopPropagation()}>
                 ❓ <span>Aide{touch ? "" : " (H)"}</span>
               </button>
@@ -106,7 +106,7 @@ export default function Hud({ s, mapRef, touch, onHelp, onPause }: { s: HudState
           )}
         </>
       )}
-      <div className={`hud-map ${s?.mapBig ? "big" : ""}`} style={{ display: s ? undefined : "none" }}>
+      <div className={`hud-map ${s?.mapBig ? "big" : ""}`} style={{ display: s ? undefined : "none" }} onClick={touch ? onMap : undefined}>
         <canvas ref={mapRef} width={500} height={500} />
         <div className="map-legend">
           <span className="lg you">▲ toi</span>

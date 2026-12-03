@@ -178,7 +178,7 @@ export default function GameShell() {
 
   const start = useCallback(() => {
     const eng = engine.current;
-    if (!eng) return;
+    if (!eng) return false;
     let audio;
     try {
       audio = getAudio();
@@ -201,14 +201,13 @@ export default function GameShell() {
     eng.start(audio);
     eng.setMuted(muted);
     setPhase("playing");
+    return true;
   }, [muted, touch]);
 
   // « Rejouer » : dès que le nouveau labyrinthe est prêt, on repart
   useEffect(() => {
-    if (ready && autoStart.current && phase === "menu") {
-      autoStart.current = false;
-      start();
-    }
+    // on n'efface le drapeau que si le NOUVEAU moteur a vraiment démarré
+    if (ready && autoStart.current && phase === "menu" && start()) autoStart.current = false;
   }, [ready, phase, start]);
 
   const replay = (again: boolean) => {
@@ -216,8 +215,23 @@ export default function GameShell() {
     setHud(null);
     setRank(null);
     setPaused(false);
+    setReady(false);
     autoStart.current = again;
     setPhase("menu");
+    setRun((r) => r + 1);
+  };
+
+  /** Depuis la pause : nouvelle partie dans le niveau choisi (le même = recommencer). */
+  const switchLevel = (d: Difficulty) => {
+    localStorage.setItem(LS_LEVEL, d);
+    setEnd(null);
+    setHud(null);
+    setRank(null);
+    setPaused(false);
+    setReady(false);
+    autoStart.current = true;
+    setPhase("menu");
+    setLevel(d);
     setRun((r) => r + 1);
   };
 
@@ -235,7 +249,7 @@ export default function GameShell() {
 
   const D = DIFFS[level];
   return (
-    <div className={`shell ${touch ? "is-touch" : ""} ${phase === "playing" ? "is-playing" : ""}`}>
+    <div className={`shell ${touch ? "is-touch" : ""} ${phase === "playing" ? "is-playing" : ""} ${paused ? "is-paused" : ""}`}>
       <div ref={mount} className="stage" key={`${run}-${level}`} />
       <Hud
         s={phase === "playing" ? hud : null}
@@ -243,6 +257,7 @@ export default function GameShell() {
         touch={touch}
         onHelp={() => engine.current?.toggleHelp()}
         onPause={() => engine.current?.pause()}
+        onMap={() => engine.current?.toggleMap()}
       />
       {phase === "playing" && touch && !paused && <TouchControls engine={engine} hud={hud} />}
 
@@ -329,19 +344,25 @@ export default function GameShell() {
       )}
 
       {phase === "playing" && paused && (
-        <div className="overlay center" onClick={() => engine.current?.lock()}>
-          <div className="pause">
+        <div className="overlay center pause-ov">
+          <div className="pause" onClick={(e) => e.stopPropagation()}>
             <h2>PAUSE</h2>
-            <p>{touch ? "Touche l'écran pour reprendre" : "Clique pour reprendre"}</p>
-            <button
-              className="link"
-              onClick={(e) => {
-                e.stopPropagation();
-                replay(false);
-              }}
-            >
-              ↩ Quitter vers le menu
-            </button>
+            <div className="pause-menu">
+              <button className="resume" onClick={() => engine.current?.lock()}>
+                ▶ Continuer
+              </button>
+              <div className="levels-t">Recommencer en</div>
+              <div className="pause-levels">
+                {LEVELS.map((d) => (
+                  <button key={d} className={d === level ? "on" : ""} style={{ ["--lc" as string]: DIFFS[d].color }} onClick={() => switchLevel(d)}>
+                    {DIFFS[d].icon} {DIFFS[d].label}
+                  </button>
+                ))}
+              </div>
+              <button className="alt" onClick={() => replay(false)}>
+                ↩ Quitter vers le menu
+              </button>
+            </div>
           </div>
         </div>
       )}
