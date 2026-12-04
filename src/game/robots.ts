@@ -323,6 +323,10 @@ export class Bolt implements Transient {
   mesh: THREE.Mesh;
   private life = 2.5;
   hitWall: THREE.Vector3 | null = null;
+  /** origine du tir : robot (par défaut) ou piège (caméra-sentinelle) */
+  src: "robot" | "trap" = "robot";
+  why = "Touché par un laser !";
+  dmg: number | null = null;
 
   constructor(public pos: THREE.Vector3, public dir: THREE.Vector3, scene: THREE.Scene, private world: World, color = 0xff2a4a) {
     const mat = new THREE.MeshBasicMaterial({ color, toneMapped: false });
@@ -341,8 +345,8 @@ export class Bolt implements Transient {
     // touche le joueur (cylindre vertical autour de lui)
     const dx = this.pos.x - ctx.player.x;
     const dz = this.pos.z - ctx.player.z;
-    if (dx * dx + dz * dz < 0.42 * 0.42 && this.pos.y > 0.3 && this.pos.y < 2) {
-      ctx.damage(D.robotDmg, "Touché par un laser !", "robot");
+    if (dx * dx + dz * dz < 0.42 * 0.42 && this.pos.y > ctx.body.lo + 0.2 && this.pos.y < ctx.body.hi) {
+      ctx.damage(this.dmg ?? D.robotDmg, this.why, this.src);
       this.done = true;
       return;
     }

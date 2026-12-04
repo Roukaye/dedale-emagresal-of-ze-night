@@ -8,24 +8,24 @@ import { D, PadEffect } from "./difficulty";
 export const C = { FLOOR: 0, WALL: 1, BREAKABLE: 2, EXIT: 3 } as const;
 export type C = (typeof C)[keyof typeof C];
 
+/**
+ * Effets des portes. RÈGLE STRICTE : ouvrir une porte n'est JAMAIS punitif
+ * (ni vie, ni temps, ni piège, ni alerte d'ennemis). Seuls des effets positifs ou neutres existent ici,
+ * le type empêche donc d'en ajouter un négatif par erreur.
+ */
 export type DoorEffect =
   | "flashlight"
   | "gun"
   | "heal"
-  | "spikes"
-  | "fire"
-  | "monster"
-  | "teleport"
-  | "pushback"
-  | "flip"
-  | "darkness"
+  | "teleport" // portail : toujours EN AVANT
+  | "flip" // tête en bas : au plafond, les pièges du sol ne t'atteignent plus
   | "timeBonus"
-  | "timePenalty"
-  | "invert" // commandes inversées
-  | "invertPoints" // les gains de points deviennent des pertes
-  | "shield" // accessoire : bouclier qui absorbe 3 coups
-  | "gunMode" // tirs différents : laser triple
-  | "sound"; // sons surprenants
+  | "shield" // bouclier qui absorbe 3 coups
+  | "gunMode" // laser triple
+  | "sound" // surprise sonore (+10)
+  | "reveal" // la carte se dévoile autour de toi + pièges proches
+  | "supply" // un objet d'inventaire
+  | "bonusPts"; // +60 points
 
 export type DoorStyle = "wood" | "metal" | "bars" | "planks" | "vault";
 export type HandleStyle = "lever" | "knob" | "ring" | "bar" | "wheel";

@@ -1079,6 +1079,100 @@ export class Audio {
     this.osc("square", 157, 0.36, g);
   }
 
+  // ───── saut ─────
+  /** Impulsion de saut : souffle court + frottement de tissu. */
+  jump() {
+    const f = this.ctx.createBiquadFilter();
+    f.type = "bandpass";
+    f.frequency.value = 900;
+    f.Q.value = 0.8;
+    const g = this.out({ vol: 0.18 });
+    this.env(g, 1, 0.01, 0.16);
+    f.connect(g);
+    this.noise(0.18, f);
+    const g2 = this.out({ vol: 0.1 });
+    this.env(g2, 1, 0.005, 0.12);
+    const o = this.osc("sine", 160, 0.14, g2);
+    o.frequency.exponentialRampToValueAtTime(260, this.t + 0.12);
+  }
+  /** Réception : impact sourd proportionnel à la vitesse de chute. */
+  land(v = 1) {
+    const g = this.out({ vol: 0.45 * v });
+    this.env(g, 1, 0.003, 0.2);
+    const o = this.osc("sine", 110, 0.22, g);
+    o.frequency.exponentialRampToValueAtTime(45, this.t + 0.18);
+    const f = this.ctx.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.value = 700;
+    const g2 = this.out({ vol: 0.3 * v });
+    this.env(g2, 1, 0.002, 0.12);
+    f.connect(g2);
+    this.noise(0.14, f);
+  }
+  /** Le plafond d'une porte arrête le saut. */
+  bonk() {
+    const g = this.out({ vol: 0.25 });
+    this.env(g, 1, 0.002, 0.12);
+    this.osc("triangle", 240, 0.13, g);
+  }
+
+  // ───── pièges mécaniques ─────
+  /** Cliquetis de crémaillère (pics qui s'arment). */
+  ratchet(v = 1, pan = 0, n = 4) {
+    for (let i = 0; i < n; i++) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = "highpass";
+      f.frequency.value = 2500;
+      const g = this.out({ vol: 0.25 * v, pan });
+      this.env(g, 1, 0.001, 0.035, this.t + i * 0.09);
+      f.connect(g);
+      this.noise(0.05, f, this.t + i * 0.09);
+    }
+  }
+  /** Montée électrique (dalle qui se charge). */
+  charging(v = 1, pan = 0, dur = 0.8) {
+    const g = this.out({ vol: 0.12 * v, pan });
+    g.gain.setValueAtTime(0.0001, this.t);
+    g.gain.exponentialRampToValueAtTime(1, this.t + dur);
+    g.gain.exponentialRampToValueAtTime(0.0001, this.t + dur + 0.05);
+    const o = this.osc("sawtooth", 80, dur + 0.05, g);
+    o.frequency.exponentialRampToValueAtTime(420, this.t + dur);
+  }
+  /** Grincement d'un mécanisme lourd (écraseur). */
+  grind(v = 1, pan = 0, dur = 0.8) {
+    const f = this.ctx.createBiquadFilter();
+    f.type = "bandpass";
+    f.frequency.value = 300;
+    f.Q.value = 6;
+    const g = this.out({ vol: 0.3 * v, pan });
+    g.gain.setValueAtTime(0.0001, this.t);
+    g.gain.exponentialRampToValueAtTime(1, this.t + 0.15);
+    g.gain.exponentialRampToValueAtTime(0.0001, this.t + dur);
+    f.connect(g);
+    this.noise(dur, f);
+    const o = this.osc("sawtooth", 45, dur, g);
+    o.frequency.linearRampToValueAtTime(38, this.t + dur);
+  }
+  /** Explosion (mine de proximité). */
+  boom(v = 1) {
+    this.thud(1.4 * v);
+    const f = this.ctx.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.setValueAtTime(2500, this.t);
+    f.frequency.exponentialRampToValueAtTime(200, this.t + 0.9);
+    const g = this.out({ vol: 0.7 * v });
+    this.env(g, 1, 0.002, 1);
+    f.connect(g);
+    this.noise(1.1, f);
+  }
+  /** Bourdonnement de verrouillage (caméra-sentinelle). */
+  lockOn(v = 1, pan = 0) {
+    const g = this.out({ vol: 0.15 * v, pan });
+    this.env(g, 1, 0.01, 0.25);
+    this.osc("square", 880, 0.26, g);
+    this.osc("square", 1320, 0.26, g);
+  }
+
   dispose() {
     void this.ctx.close();
   }

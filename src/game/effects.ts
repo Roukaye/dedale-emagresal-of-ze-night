@@ -1,15 +1,16 @@
 // ✨ Pouvoirs des portes + combos (séquences de portes).
 // L'apparence d'une porte ne dit RIEN de son effet, et chaque porte a 2 effets qui alternent toutes les 60 s.
-// Chaque effet s'annonce par une "carte" claire au centre de l'écran (icône + titre + explication).
+// RÈGLE STRICTE : ouvrir une porte n'est JAMAIS punitif — aucun effet ne retire de vie, de temps,
+// ne déclenche de piège ni n'alerte d'ennemi. Les portes = exploration et progression ; le danger vient
+// des robots, des fantômes et des pièges. Chaque effet s'annonce par une "carte" claire au centre de l'écran.
 import type { DoorEffect } from "./level";
 import { CFG, PTS } from "./config";
 import type { Door } from "./doors";
 import type { Engine } from "./engine";
-import { Burst, FireJet, Portal, Spikes } from "./traps";
-import { Robot } from "./robots";
-import { tileCenter, toTile } from "./world";
-import { C, TILE } from "./level";
+import { Burst, Portal } from "./traps";
+import { TILE } from "./level";
 import { D } from "./difficulty";
+import { ITEM_INFO, InvKind } from "./items";
 
 export const EFFECT_INFO: Record<DoorEffect, { label: string; good: boolean | null }> = {
   flashlight: { label: "Lampe torche", good: true },
@@ -18,17 +19,12 @@ export const EFFECT_INFO: Record<DoorEffect, { label: string; good: boolean | nu
   gunMode: { label: "Laser triple", good: true },
   heal: { label: "Soin", good: true },
   timeBonus: { label: "+30 s", good: true },
-  spikes: { label: "Pics", good: false },
-  fire: { label: "Feu", good: false },
-  monster: { label: "Robot", good: false },
-  teleport: { label: "Portail", good: null },
-  pushback: { label: "Onde de choc", good: false },
-  flip: { label: "Tête en bas", good: false },
-  darkness: { label: "Panne", good: false },
-  timePenalty: { label: "−20 s", good: false },
-  invert: { label: "Commandes inversées", good: false },
-  invertPoints: { label: "Points inversés", good: false },
+  teleport: { label: "Portail", good: true },
+  flip: { label: "Tête en bas", good: null },
   sound: { label: "Son surprise", good: null },
+  reveal: { label: "Révélation", good: true },
+  supply: { label: "Objet", good: true },
+  bonusPts: { label: "+60 points", good: true },
 };
 
 /** L'effet actif d'une porte à l'instant t (alternance). */
@@ -44,7 +40,7 @@ export function applyDoorEffect(g: Engine, door: Door, effect: DoorEffect) {
   switch (effect) {
     case "flashlight":
       g.giveItem("flashlight");
-      g.card("🔦", "LAMPE TORCHE", "Appuie sur F pour l'allumer — indispensable dans le noir", "good");
+      g.card("🔦", "LAMPE TORCHE", "F ou L pour l'allumer — indispensable dans le noir", "good");
       break;
     case "gun":
       g.giveItem("gun");
@@ -75,86 +71,47 @@ export function applyDoorEffect(g: Engine, door: Door, effect: DoorEffect) {
       a?.chime();
       g.card("⏱️", "+30 SECONDES", "Le chrono te laisse respirer", "good");
       break;
-    case "timePenalty":
-      g.timeLeft -= 20;
-      a?.buzz(0.6);
-      g.card("⌛", "−20 SECONDES", "Le temps file plus vite…", "bad");
-      break;
-    case "spikes": {
-      // piège télégraphié : le cercle clignote, on a le temps de s'écarter
-      const at = g.pos.clone().lerp(door.center, 0.3);
-      const warn = D.id === "easy" ? 0.9 : D.id === "medium" ? 0.75 : 0.65;
-      const sp = new Spikes(at, 1.1, g.scene, warn);
-      sp.onErupt = () => {
-        a?.spikes();
-        g.shake = 0.4;
-      };
-      g.add(sp);
-      a?.warnBeep(1700);
-      g.card("⚠️", "PIÈGE À PICS !", "Le sol clignote — écarte-toi du cercle !", "bad");
-      break;
-    }
-    case "fire": {
-      // étincelles + sifflement d'abord, puis les flammes : on a le temps de sortir du couloir
-      const dir = door.n.clone().multiplyScalar(side);
-      const warm = D.id === "easy" ? 0.8 : 0.6;
-      g.add(new FireJet(door.center.clone(), dir, g.scene, 2.6, warm));
-      g.world.addTempLight(door.center.clone().setY(1.3), 0xff7a1a, 8, 3.2 + warm, 1);
-      a?.hiss();
-      setTimeout(() => a?.fireWhoosh(), warm * 1000);
-      g.card("🔥", "JET DE FLAMMES !", "Ça siffle… sors du couloir de la porte !", "bad");
-      break;
-    }
-    case "monster": {
-      // le robot se matérialise 2 cases derrière la porte (jamais collé au joueur)
-      const far = door.center.clone().addScaledVector(door.n, -side * TILE * 2);
-      let t = { x: toTile(far.x), y: toTile(far.z) };
-      if (g.level.grid[t.y]?.[t.x] !== C.FLOOR) t = { x: toTile(beyond.x), y: toTile(beyond.z) };
-      if (g.level.grid[t.y]?.[t.x] !== C.FLOOR) t = { x: door.spec.x, y: door.spec.y };
-      g.robots.push(new Robot(t.x, t.y, g.scene));
-      a?.teleportIn();
-      g.card("🤖", "ROBOT EN APPROCHE", g.hands.hasGun ? "Abats-le : 3 tirs laser !" : "Fuis ou trouve une arme !", "bad");
-      break;
-    }
     case "teleport": {
       g.add(new Portal(door.center, door.base, g.scene));
       a?.portal();
       g.teleportIn = 1.3;
-      g.card("🌀", "PORTAIL !", "Il t'aspire… en avant ou en arrière ?", "info");
-      break;
-    }
-    case "pushback": {
-      const i = g.nearestPathIndex();
-      const target = g.level.path[Math.max(0, i - 9)];
-      g.slideTo(tileCenter(target.x, target.y), 0.6);
-      a?.thud(1.2);
-      g.shake = 0.6;
-      g.card("💥", "ONDE DE CHOC", "Elle te renvoie en arrière !", "bad");
+      g.card("🌀", "PORTAIL !", "Il t'aspire… et te projette plus loin sur ta route", "good");
       break;
     }
     case "flip":
       g.flipT = CFG.FLIP_TIME;
       a?.boing();
-      g.card("🙃", "TÊTE EN BAS !", `Tu marches au plafond pendant ${CFG.FLIP_TIME} s`, "bad");
+      g.addPoints(15, "Bonus");
+      g.card("🙃", "TÊTE EN BAS !", `${CFG.FLIP_TIME} s au plafond : les pièges du sol ne t'atteignent plus`, "info");
       break;
-    case "darkness":
-      g.world.blackout = 20;
-      a?.powerDown();
-      g.card("🌑", "PANNE DE COURANT", g.hands.hasFlashlight ? "Allume ta lampe : F" : "Avance prudemment…", "bad");
+    case "reveal":
+      g.reveal(7);
+      a?.chime();
+      g.card("👁", "RÉVÉLATION", "La carte se dévoile autour de toi et montre les pièges proches (20 s)", "good");
       break;
-    case "invert":
-      g.invertT = 12;
-      a?.buzz(0.8);
-      g.card("🔀", "COMMANDES INVERSÉES", "Avancer = reculer pendant 12 s", "bad");
+    case "supply": {
+      const pool: InvKind[] = D.ghosts ? ["uv", "emp", "decoy", "kit"] : ["emp", "decoy", "kit"];
+      const free = pool.filter((k) => g.inv[k] < ITEM_INFO[k].max);
+      if (free.length) {
+        const k = free[(door.spec.id + g.doorsOpened) % free.length];
+        g.inv[k]++;
+        a?.pickup();
+        g.card(ITEM_INFO[k].icon, ITEM_INFO[k].label.toUpperCase(), `${ITEM_INFO[k].desc} (objet trouvé derrière la porte)`, "good");
+      } else {
+        g.addPoints(40, "Bonus");
+        a?.chime();
+        g.card("🎒", "+40 POINTS", "Ton sac est plein : la trouvaille se change en points", "good");
+      }
       break;
-    case "invertPoints":
-      g.invertPtsT = 20;
-      a?.buzz(0.6);
-      g.card("➖", "POINTS INVERSÉS", "Pendant 20 s, chaque gain devient une perte !", "bad");
+    }
+    case "bonusPts":
+      g.addPoints(60, "Bonus");
+      a?.chime();
+      g.card("💎", "+60 POINTS", "Un trésor de laser game !", "good");
       break;
     case "sound": {
       a?.surprise();
-      g.add(new Burst(beyond.clone().setY(1.6), g.scene, { count: 120, color: [0xff3d7f, 0x3dfcff, 0xffe23d][Math.floor(Math.random() * 3)], speed: 4, size: 0.07, life: 2, gravity: 3, additive: true }));
+      g.add(new Burst(beyond.clone().setY(1.6), g.scene, { count: 120, color: [0xff3d7f, 0x3dfcff, 0xffe23d][door.spec.id % 3], speed: 4, size: 0.07, life: 2, gravity: 3, additive: true }));
       g.addPoints(10, "Bonus");
       g.card("🎺", "SURPRISE !", "Rien de grave… juste un son étrange (+10)", "info");
       break;
@@ -171,7 +128,7 @@ export interface OpenRecord {
 }
 
 export const COMBOS = [
-  { id: "echo", name: "ÉCHO", hint: "2 portes du même type d'affilée", reward: "La carte révèle les bonnes (vert) et mauvaises (rouge) portes — 30 s" },
+  { id: "echo", name: "ÉCHO", hint: "2 portes du même type d'affilée", reward: "La carte révèle les pièges proches — 30 s" },
   { id: "serrurier", name: "SERRURIER", hint: "4 poignées différentes d'affilée", reward: "+45 s et vie pleine" },
   { id: "fureur", name: "FUREUR", hint: "4 portes en moins de 20 s", reward: "Tir rapide + points ×2 — 20 s" },
 ] as const;

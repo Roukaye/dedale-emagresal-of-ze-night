@@ -12,6 +12,14 @@ export const CFG = {
   TURN_SPEED: 2.3, // rad/s (flèches gauche/droite)
   MOUSE_SENS: 0.0021,
 
+  // saut : nerveux, pas flottant (apex ≈ 0,8 m, ≈ 0,5 s en l'air)
+  GRAVITY: 26,
+  JUMP_V: 6.4,
+  AIR_CONTROL: 3, // réactivité de la direction en l'air (au sol : 10)
+  COYOTE: 0.1, // secondes pour sauter juste après avoir quitté le sol
+  JUMP_BUFFER: 0.13, // un appui juste avant l'atterrissage est mémorisé
+  HEAD: 0.12, // haut du crâne au-dessus des yeux
+
   DOOR_W: 1.3,
   DOOR_H: 2.3,
   DOOR_REACH: 2.8, // distance max pour ouvrir une porte (clic / E)

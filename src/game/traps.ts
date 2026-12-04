@@ -17,6 +17,8 @@ export interface TrapCtx {
   /** ligne de vue au sol entre deux points (pas de dégâts à travers les murs) */
   los(a: THREE.Vector3, b: THREE.Vector3): boolean;
   time: number;
+  /** étendue verticale du corps du joueur (saut, tête en bas) */
+  body: { lo: number; hi: number };
 }
 
 // ───────── Pics qui jaillissent du sol ─────────

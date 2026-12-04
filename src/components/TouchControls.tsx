@@ -121,10 +121,14 @@ export default function TouchControls({ engine, hud }: { engine: React.RefObject
           <span>{near ? "✋" : hud?.hasGun ? "🔫" : "✋"}</span>
           <small>{near ? "OUVRIR" : hud?.hasGun ? "TIRER" : "ACTION"}</small>
         </button>
-        <button className={`tbtn small ${hud?.hasFlashlight ? "" : "off"} ${hud?.flashOn ? "lit" : ""}`} {...btn(() => engine.current?.toggleFlashlight())}>
+        <button className="tbtn jump" {...btn(() => engine.current?.jump())} aria-label="Sauter">
+          <span>⤒</span>
+          <small>SAUT</small>
+        </button>
+        <button className={`tbtn small flash ${hud?.hasFlashlight ? "" : "off"} ${hud?.flashOn ? "lit" : ""}`} {...btn(() => engine.current?.toggleFlashlight())}>
           🔦
         </button>
-        <button className="tbtn small" {...btn(() => engine.current?.toggleMap())}>
+        <button className="tbtn small map" {...btn(() => engine.current?.toggleMap())}>
           🗺️
         </button>
         {hud?.nearItem && (

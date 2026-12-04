@@ -11,10 +11,10 @@ export type InvKind = Exclude<ItemKind, "shield">;
 export const INV_KINDS: InvKind[] = ["emp", "uv", "decoy", "kit", "key"];
 
 export const ITEM_INFO: Record<ItemKind, { icon: string; label: string; desc: string; color: number; max: number }> = {
-  emp: { icon: "📡", label: "IEM", desc: "Paralyse les robots autour de toi (5 s)", color: 0x3dfcff, max: 2 },
-  uv: { icon: "✨", label: "Flash UV", desc: "Bannit les fantômes et aveugle les robots devant toi", color: 0xb06bff, max: 3 },
-  decoy: { icon: "🔔", label: "Leurre", desc: "Lancé devant toi : attire robots et fantômes 8 s", color: 0xffcf3d, max: 2 },
-  kit: { icon: "🧰", label: "Kit de désamorçage", desc: "Neutralise un piège à moins de 3 m", color: 0x3dff7a, max: 2 },
+  emp: { icon: "📡", label: "IEM", desc: "Paralyse les robots (5 s) et coupe les pièges électroniques (8 s) autour de toi", color: 0x3dfcff, max: 2 },
+  uv: { icon: "✨", label: "Flash UV", desc: "Bannit les fantômes, aveugle robots et caméras devant toi", color: 0xb06bff, max: 3 },
+  decoy: { icon: "🔔", label: "Leurre", desc: "Lancé devant toi : attire robots et fantômes 8 s, déclenche mines et dalles piégées", color: 0xffcf3d, max: 2 },
+  kit: { icon: "🧰", label: "Kit de désamorçage", desc: "Neutralise un piège à moins de 3 m (pas les écraseurs, lasers rotatifs, caméras)", color: 0x3dff7a, max: 2 },
   shield: { icon: "🛡️", label: "Charge de bouclier", desc: "+1 charge de bouclier", color: 0x7fd8ff, max: CFG.SHIELD_HITS },
   key: { icon: "🗝️", label: "Carte d'accès", desc: "Ouvre une porte verrouillée 🔒", color: 0xff9a3d, max: 3 },
 };

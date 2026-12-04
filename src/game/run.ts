@@ -5,9 +5,10 @@
 // Règles d'équité : rien de dangereux près du départ, rien sur une porte, et le chemin reste toujours praticable.
 import { C, DoorEffect, Level, key, mulberry32 } from "./level";
 import { D } from "./difficulty";
+import { buildEncounters } from "./encounters";
 
 export type ItemKind = "emp" | "uv" | "decoy" | "kit" | "shield" | "key";
-export type TrapKind = "plate" | "vent" | "wire";
+export type TrapKind = "spikes" | "laser" | "electric" | "vent" | "crusher" | "mine" | "rotor" | "fake" | "sentinel" | "wire";
 export type LockKind = "timing" | "rhythm" | "key";
 export type EventKind = "blackout" | "reinforce" | "supply" | "echo";
 export type GhostKind = "stalker" | "shy" | "drifter";
@@ -21,8 +22,14 @@ export interface TrapSpec {
   /** décalage du cycle (s) et période (s) pour les pièges cycliques */
   phase: number;
   period: number;
-  /** côté du mur qui porte la buse (bouche de feu) */
+  /** côté (buse murale, sens de la caméra, sens de rotation) */
   side: 1 | -1;
+  /** variante de motif (dépend aussi de la difficulté) */
+  variant: number;
+  /** rencontre à laquelle appartient le piège */
+  group: number;
+  /** pièges reliés (index dans `traps`) : réveillés quand celui-ci se déclenche */
+  links: number[];
 }
 
 export interface RunPlan {
@@ -30,6 +37,8 @@ export interface RunPlan {
   code: string;
   items: { x: number; y: number; kind: ItemKind }[];
   traps: TrapSpec[];
+  /** thème de pièges dominant de la partie */
+  theme: { id: string; label: string };
   locks: Map<number, LockKind>;
   events: { t: number; kind: EventKind }[];
   golden: { x: number; y: number } | null;
@@ -46,11 +55,6 @@ const ITEM_SETS: Record<string, ItemKind[]> = {
   easy: ["emp", "decoy", "kit", "shield", "uv", "emp"],
   medium: ["emp", "decoy", "kit", "shield", "uv", "emp", "decoy", "kit"],
   hard: ["uv", "emp", "decoy", "kit", "uv", "shield", "emp", "uv", "decoy", "kit"],
-};
-const TRAP_SETS: Record<string, TrapKind[]> = {
-  easy: ["plate", "vent", "plate"],
-  medium: ["plate", "vent", "wire", "plate", "vent", "wire"],
-  hard: ["plate", "vent", "wire", "plate", "vent", "plate", "wire", "vent"],
 };
 const LOCK_SETS: Record<string, LockKind[]> = {
   easy: ["timing", "key", "timing"],
@@ -151,26 +155,9 @@ export function buildRun(level: Level, seed: number): RunPlan {
   const early = onPath.filter((p) => (pathIdx.get(key(p.x, p.y)) ?? 0) < path.length * 0.55);
   for (let k = 0; k < keyCount; k++) placeItem("key", [early, onPath], 4);
 
-  // ── 3) Pièges intelligents : couloirs droits, loin des portes, du départ et de la sortie ──
-  const traps: TrapSpec[] = [];
-  const trapCand = shuffle(
-    floors.filter((f) => {
-      const k = key(f.x, f.y);
-      if (taken.has(k) || safeZone(f.x, f.y) || nearDoor(f.x, f.y) || !straight(f.x, f.y)) return false;
-      const i = pathIdx.get(k);
-      return i === undefined || i > 9;
-    }),
-  );
-  const trapOnPath = trapCand.filter((c) => pathIdx.has(key(c.x, c.y)));
-  const trapOff = trapCand.filter((c) => !pathIdx.has(key(c.x, c.y)));
-  TRAP_SETS[D.id].forEach((kind, i) => {
-    const pool = i % 2 === 0 ? [...trapOnPath, ...trapOff] : [...trapOff, ...trapOnPath];
-    const c = pool.find((p) => !taken.has(key(p.x, p.y)) && spaced(p.x, p.y, traps, 5));
-    if (!c) return;
-    taken.add(key(c.x, c.y));
-    const period = kind === "vent" ? 4 + rnd() * 1.6 : kind === "wire" ? 4.6 + rnd() * 1.4 : 0;
-    traps.push({ x: c.x, y: c.y, kind, axis: straight(c.x, c.y)!, phase: rnd() * (period || 1), period, side: rnd() < 0.5 ? 1 : -1 });
-  });
+  // ── 3) Rencontres de pièges (thème de partie, combinaisons, salles rares) — voir encounters.ts ──
+  const enc = buildEncounters(level, rnd, taken, items);
+  const traps = enc.traps;
 
   // ── 4) Événements : jamais dans la première minute ni dans la dernière ──
   const pool = shuffle([...EVENT_POOL[D.id]]);
@@ -193,6 +180,7 @@ export function buildRun(level: Level, seed: number): RunPlan {
     code: runCode(seed),
     items,
     traps,
+    theme: enc.theme,
     locks,
     events,
     golden,

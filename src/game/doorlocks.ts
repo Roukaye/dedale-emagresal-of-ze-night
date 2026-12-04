@@ -2,7 +2,7 @@
 //  • Verrou à impulsion : le voyant passe au VERT un court instant (bip) → ouvre à ce moment-là.
 //  • Code rythmique : 3 impulsions réussies d'affilée (les 3 voyants se remplissent).
 //  • Carte d'accès : il faut une 🗝️ carte trouvée dans le labyrinthe (porte annexe = récompense).
-// Un raté ne coûte jamais de vie : quelques secondes, et en Difficile une alarme qui alerte les robots proches.
+// RÈGLE : un raté ne coûte RIEN (ni vie, ni temps, ni alerte). La porte reste fermée, on réessaie aussitôt.
 import * as THREE from "three";
 import { CFG } from "./config";
 import { D } from "./difficulty";
@@ -104,7 +104,7 @@ export class DoorLock {
       return "progress";
     }
     this.progress = 0;
-    this.jamT = 0.8;
+    this.jamT = 0.35; // anti-martèlement très court, sans pénalité
     return "fail";
   }
 

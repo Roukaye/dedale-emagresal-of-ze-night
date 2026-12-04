@@ -16,7 +16,8 @@ import { D, Difficulty, PadEffect, setDifficulty } from "./difficulty";
 import { Ghost, Pad } from "./hazards";
 import { EventKind, ItemKind, RunPlan, buildRun, newRunSeed } from "./run";
 import { Decoy, INV_KINDS, ITEM_INFO, InvKind, Pickup } from "./items";
-import { FloorTrap, TrapEnv } from "./floortraps";
+import { makeTrap } from "./floortraps";
+import type { Trap, TrapEnv, TrapSound } from "./trapbase";
 import { DoorLock } from "./doorlocks";
 
 export type MsgKind = "info" | "good" | "bad" | "combo";
@@ -118,6 +119,14 @@ export class Engine {
   pitch = 0;
   roll = 0;
   eye: number = CFG.EYE;
+  /** hauteur des pieds au-dessus du sol (saut) et vitesse verticale */
+  py = 0;
+  vy = 0;
+  grounded = true;
+  private coyote = 0;
+  private jumpBuf = 0;
+  private landDip = 0;
+  private airTime = 0;
   hp: number = CFG.MAX_HP;
   shield = 0;
   battery = 100;
@@ -155,7 +164,10 @@ export class Engine {
   seed: number;
   run: RunPlan;
   items: Pickup[] = [];
-  traps: FloorTrap[] = [];
+  traps: Trap[] = [];
+  /** types de pièges déjà présentés au joueur (notification de découverte une seule fois) */
+  private seenTraps = new Set<string>();
+  private alarmMsgT = 0;
   locks = new Map<Door, DoorLock>();
   decoys: Decoy[] = [];
   inv: Record<InvKind, number> = { emp: 0, uv: 0, decoy: 0, kit: 0, key: 0 };
@@ -242,7 +254,9 @@ export class Engine {
     // les fantômes arrivent un par un (le temps de trouver la lampe torche) ; caractère tiré par la graine
     this.level.ghostSpawns.forEach((s, i) => this.ghosts.push(new Ghost(s.x, s.y, 35 + i * 22, this.scene, this.run.ghostKinds[i])));
     this.run.items.forEach((it) => this.items.push(new Pickup(it.x, it.y, it.kind, this.scene)));
-    this.run.traps.forEach((t) => this.traps.push(new FloorTrap(t, this.scene)));
+    this.run.traps.forEach((t) => this.traps.push(makeTrap(t, this.scene)));
+    // séquences : un piège qui se déclenche réveille ceux qui lui sont reliés
+    this.run.traps.forEach((t, i) => (this.traps[i].links = t.links.map((j) => this.traps[j]).filter(Boolean)));
 
     // Lampe torche : SpotLight avec ombres, accrochée à la caméra
     this.flash = new THREE.SpotLight(0xfff0d8, 0, 26, 0.45, 0.55, 1.7);
@@ -264,7 +278,7 @@ export class Engine {
     this.markExplored();
     this.bindInput();
     this.loop();
-    if (process.env.NODE_ENV !== "production") (window as unknown as { __game: Engine }).__game = this;
+    if (process.env.NODE_ENV !== "production") Object.assign(window, { __game: this, __makeTrap: makeTrap, __buildRun: buildRun, __buildLevel: buildLevel, __setDifficulty: setDifficulty });
   }
 
   // ───────────────────────── API publique ─────────────────────────
@@ -281,7 +295,8 @@ export class Engine {
     this.clock.getDelta();
     this.lock();
     const how = this.opts.touch ? "Bouton ✋ près d'une porte pour l'ouvrir" : "Ouvre les portes (clic ou E)";
-    this.card(D.icon, `NIVEAU ${D.label.toUpperCase()} · PARTIE #${this.run.code}`, `${how} · trouve la ★ SORTIE (en bas à droite)`, "info");
+    this.card(D.icon, `NIVEAU ${D.label.toUpperCase()} · PARTIE #${this.run.code}`, `${how} · ${this.opts.touch ? "⤒ pour sauter" : "Espace pour sauter"} · trouve la ★ SORTIE`, "info");
+    this.msg(`⚠️ Pièges de cette partie : ${this.run.theme.label}`, "info");
   }
 
   /** Pause manuelle (bouton ⏸ sur mobile). */
@@ -320,6 +335,26 @@ export class Engine {
   }
   toggleFlashlight() {
     if (this.started && !this.ended) this.toggleFlash();
+  }
+  /** Saut (Espace / bouton ⤒) : mémorisé une fraction de seconde (tampon) si on est encore en l'air. */
+  jump() {
+    if (!this.started || this.paused || this.ended) return;
+    this.jumpBuf = CFG.JUMP_BUFFER;
+  }
+  /** Le joueur est-il en l'air ? (pour le HUD / les commandes tactiles) */
+  get airborne() {
+    return !this.grounded;
+  }
+  /** Hauteur du plafond au-dessus d'un point : linteau des portes (2,3 m) ou plafond (3,4 m). */
+  private ceilingAt(p: THREE.Vector3) {
+    for (const d of this.doors) {
+      const dx = p.x - d.center.x;
+      const dz = p.z - d.center.z;
+      if (Math.abs(dx) > TILE / 2 || Math.abs(dz) > TILE / 2) continue;
+      const along = Math.abs(dx * d.n.x + dz * d.n.z);
+      if (along < 0.2 + CFG.RADIUS + 0.05) return CFG.DOOR_H;
+    }
+    return WALL_H;
   }
   toggleMap() {
     this.mapBig = !this.mapBig;
@@ -371,11 +406,20 @@ export class Engine {
     switch (kind) {
       case "emp": {
         // IEM : paralyse les robots dans un rayon de 9 m (traverse les murs) et grille leurs tirs en vol
-        if (!this.robots.some((r) => !r.dead && r.ready && r.pos.distanceTo(this.pos) < 9)) {
-          this.msg("📡 Aucun robot à moins de 9 m — IEM conservée", "info");
+        const env = this.trapEnv();
+        const elec = this.traps.filter((t) => t.emp && t.armed && t.state !== "disabled" && t.pos.distanceTo(this.pos) < 9);
+        if (!elec.length && !this.robots.some((r) => !r.dead && r.ready && r.pos.distanceTo(this.pos) < 9)) {
+          this.msg("📡 Aucun robot ni piège électronique à moins de 9 m — IEM conservée", "info");
           used = false;
           break;
         }
+        // pièges électroniques coupés 8 s (lasers, sol électrique, caméras, mines, fils)
+        let tn = 0;
+        for (const t of elec)
+          if (t.stun(8, env)) {
+            tn++;
+            this.add(new Burst(t.pos.clone().setY(0.6), this.scene, { count: 24, color: 0x3dfcff, speed: 2.5, size: 0.05, life: 0.6, gravity: 3, additive: true }));
+          }
         let n = 0;
         for (const r of this.robots)
           if (!r.dead && r.ready && r.pos.distanceTo(this.pos) < 9) {
@@ -387,7 +431,8 @@ export class Engine {
         this.add(new Shockwave(this.pos.clone().setY(1.2), this.scene, 9, 0x3dfcff, 0.7));
         this.fx.u.flash.value = 0.25;
         this.audio?.emp();
-        this.msg(`📡 IEM : ${n} robot${n > 1 ? "s" : ""} paralysé${n > 1 ? "s" : ""} 5 s`, "good");
+        const parts = [n ? `${n} robot${n > 1 ? "s" : ""} paralysé${n > 1 ? "s" : ""} 5 s` : "", tn ? `${tn} piège${tn > 1 ? "s" : ""} coupé${tn > 1 ? "s" : ""} 8 s` : ""].filter(Boolean);
+        this.msg(`📡 IEM : ${parts.join(" · ")}`, "good");
         break;
       }
       case "uv": {
@@ -415,11 +460,21 @@ export class Engine {
             r++;
           }
         }
+        // le flash aveugle aussi les caméras-sentinelles dans le cône
+        const uvEnv = this.trapEnv();
+        let cams = 0;
+        for (const t of this.traps) {
+          if (t.kind !== "sentinel" || !t.armed) continue;
+          const to = t.pos.clone().setY(eyePos.y).sub(eyePos);
+          const d = to.length();
+          if (d < 11 && to.normalize().dot(look) > 0.75 && this.los(this.pos, t.pos) && t.stun(5, uvEnv)) cams++;
+        }
+        if (cams) this.msg(`📷 ${cams} caméra${cams > 1 ? "s" : ""} aveuglée${cams > 1 ? "s" : ""} 5 s`, "good");
         this.world.addTempLight(eyePos.clone().addScaledVector(look, 1.5), 0xb06bff, 40, 0.35, 0);
         this.add(new Shockwave(eyePos.clone().addScaledVector(look, 2), this.scene, 3, 0xb06bff, 0.4));
         this.fx.u.flash.value = 0.55;
         this.audio?.uvFlash();
-        this.msg(g || r ? `✨ Flash UV : ${g ? `${g} fantôme${g > 1 ? "s" : ""} banni${g > 1 ? "s" : ""}` : ""}${g && r ? " · " : ""}${r ? `${r} robot${r > 1 ? "s" : ""} aveuglé${r > 1 ? "s" : ""}` : ""}` : "✨ Flash UV dans le vide…", g || r ? "good" : "info");
+        if (g || r || !cams) this.msg(g || r ? `✨ Flash UV : ${g ? `${g} fantôme${g > 1 ? "s" : ""} banni${g > 1 ? "s" : ""}` : ""}${g && r ? " · " : ""}${r ? `${r} robot${r > 1 ? "s" : ""} aveuglé${r > 1 ? "s" : ""}` : ""}` : "✨ Flash UV dans le vide…", g || r ? "good" : "info");
         break;
       }
       case "decoy": {
@@ -437,25 +492,29 @@ export class Engine {
         break;
       }
       case "kit": {
-        let best: FloorTrap | null = null;
+        let best: Trap | null = null;
+        let stubborn: Trap | null = null;
         let bd = 3;
         for (const t of this.traps) {
           const d = Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
-          if (t.armed && d < bd && this.los(this.pos, t.pos)) {
-            bd = d;
-            best = t;
+          if (!t.armed || d >= bd || !this.los(this.pos, t.pos)) continue;
+          if (!t.kit) {
+            stubborn = t;
+            continue;
           }
+          bd = d;
+          best = t;
         }
         if (!best) {
-          this.msg("🧰 Aucun piège à moins de 3 m", "info");
+          this.msg(stubborn ? `🧰 ${stubborn.name} : impossible à désamorcer — ${stubborn.emp ? "essaie l'IEM 📡" : "compte sur ton timing"}` : "🧰 Aucun piège à moins de 3 m", "info");
           used = false;
           break;
         }
-        best.disarm();
+        best.disarm(this.trapEnv());
         this.addPoints(20, "Bonus");
         this.audio?.lockOk();
         this.add(new Burst(best.pos.clone().setY(0.6), this.scene, { count: 50, color: 0x3dff7a, speed: 2.5, size: 0.05, life: 0.9, gravity: 3, additive: true }));
-        this.msg("🧰 Piège désamorcé ! +20", "good");
+        this.msg(`🧰 Désamorcé : ${best.name} ! +20`, "good");
         break;
       }
     }
@@ -578,6 +637,13 @@ export class Engine {
     this.slide = { from: this.pos.clone(), to: to.clone(), t: 0, dur };
   }
 
+  /** Étendue verticale du corps (m) : pieds → tête, en tenant compte du saut et de la tête en bas. */
+  bodySpan() {
+    const h = CFG.EYE + CFG.HEAD;
+    if (this.flipT > 0) return { lo: WALL_H - this.py - h, hi: WALL_H - this.py };
+    return { lo: this.py, hi: this.py + h };
+  }
+
   /** Ligne de vue au sol entre deux points (murs pleins et fissurés). */
   los(a: THREE.Vector3, b: THREE.Vector3) {
     const dx = b.x - a.x;
@@ -638,7 +704,9 @@ export class Engine {
       if (e.code === "KeyL") this.toggleFlash();
       if (e.code === "Semicolon" || k === "m") this.mapBig = !this.mapBig;
       if (e.code === "KeyH") this.helpOpen = !this.helpOpen;
-      if (e.code === "KeyE" || e.code === "Space") this.useDoor();
+      if (e.code === "KeyE") this.useDoor();
+      // Espace : sauter (un appui = un saut ; maintenir ne relance pas, les répétitions sont ignorées plus haut)
+      if (e.code === "Space") this.jump();
       const slot = ["Digit1", "Digit2", "Digit3", "Digit4"].indexOf(e.code);
       const nslot = ["Numpad1", "Numpad2", "Numpad3", "Numpad4"].indexOf(e.code);
       if (slot >= 0 || nslot >= 0) this.useItem(INV_KINDS[Math.max(slot, nslot)]);
@@ -720,15 +788,9 @@ export class Engine {
         return;
       }
       if (r === "fail") {
-        // un raté ne coûte jamais de vie : quelques secondes (+ alarme en Difficile)
-        const s = lock.kind === "rhythm" ? 2 : 3;
-        this.timeLeft -= s;
+        // RÈGLE : un raté ne coûte RIEN (ni vie, ni temps, ni alerte) — la porte reste juste fermée
         this.audio?.lockFail();
-        this.fx.u.flash.value = 0.1;
-        if (D.id === "hard") {
-          this.alarm(d.center, 14);
-          this.msg(`🔒 Raté ! −${s} s · l'alarme attire les robots`, "bad");
-        } else this.msg(`🔒 Raté ! −${s} s · attends le voyant VERT`, "bad");
+        this.msg(lock.kind === "rhythm" ? "🔒 Pas le bon moment — réessaie sur le voyant VERT (3 d'affilée)" : "🔒 Pas le bon moment — réessaie sur le voyant VERT", "info");
         return;
       }
       // ouverte !
@@ -750,6 +812,76 @@ export class Engine {
   /** Alarme : les robots à portée viennent voir (sans te voir pour autant). */
   alarm(at: THREE.Vector3, radius = 22) {
     for (const r of this.robots) if (!r.dead && r.pos.distanceTo(at) < radius) r.hear(at, 10);
+  }
+
+  /** Contexte passé aux pièges (dégâts uniquement source « trap », jamais à travers un mur). */
+  private trapEnv(): TrapEnv {
+    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    const pan = (p: THREE.Vector3) => THREE.MathUtils.clamp(p.clone().sub(this.pos).setY(0).normalize().dot(right), -1, 1);
+    return {
+      player: this.pos,
+      body: this.bodySpan(),
+      onFloor: this.flipT <= 0 && this.py < 0.08,
+      decoys: this.decoys.filter((d) => d.active).map((d) => d.pos),
+      robots: this.robots,
+      time: this.elapsed,
+      world: this.world,
+      scene: this.scene,
+      hurt: (n, why, from) => {
+        if (this.los(from, this.pos)) this.damage(n, why, "trap");
+      },
+      los: (a, b) => this.los(a, b),
+      alarm: (at) => {
+        this.alarm(at, 22);
+        if (this.alarmMsgT <= 0) {
+          this.alarmMsgT = 4;
+          this.msg("🚨 Alarme ! Les robots arrivent", "bad");
+        }
+      },
+      add: (t) => this.add(t),
+      sound: (k: TrapSound, at, vol = 1) => {
+        const dist = at.distanceTo(this.pos);
+        if (dist > 22 || !this.audio) return;
+        const v = Math.max(0.15, 1 - dist / 22) * vol;
+        const p = pan(at);
+        const a = this.audio;
+        switch (k) {
+          case "ratchet":
+            return a.ratchet(v, p, 4);
+          case "charge":
+            return a.charging(v, p, 0.7);
+          case "zap":
+            return a.zap();
+          case "hiss":
+            return a.hiss(v, p);
+          case "fire":
+            return a.fireWhoosh();
+          case "grind":
+            return a.grind(v, p, 0.9);
+          case "slam":
+            a.thud(v);
+            if (dist < 8) this.shake = Math.max(this.shake, 0.4 * (1 - dist / 8));
+            return;
+          case "beep":
+            return a.warnBeep(1900, v, p);
+          case "boom":
+            a.boom(v);
+            if (dist < 10) this.shake = Math.max(this.shake, 0.6 * (1 - dist / 10));
+            return;
+          case "lock":
+            return a.lockOn(v, p);
+          case "alarm":
+            return a.alarm();
+          case "click":
+            return a.click();
+          case "laser":
+            return a.robotShot(p);
+          case "spikes":
+            return a.spikes();
+        }
+      },
+      notify: (text, kind) => this.msg(text, kind),
+    };
   }
 
   /** Porte proche et à peu près devant le joueur. */
@@ -790,7 +922,7 @@ export class Engine {
     const dir = this.camera.getWorldDirection(new THREE.Vector3()).applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
     const hlen = Math.hypot(dir.x, dir.z);
     let best = 40;
-    let hit: { kind: "wall" | "robot" | "door" | "floor"; x?: number; y?: number; tile?: number; r?: Robot } = { kind: "floor" };
+    let hit: { kind: "wall" | "robot" | "door" | "floor" | "trap"; x?: number; y?: number; tile?: number; r?: Robot; t?: Trap } = { kind: "floor" };
     if (dir.y < -0.001) best = Math.min(best, -o.y / dir.y);
     if (dir.y > 0.001) best = Math.min(best, (WALL_H - o.y) / dir.y);
     if (hlen > 0.01) {
@@ -814,6 +946,14 @@ export class Engine {
         hit = { kind: "robot", r };
       }
     }
+    // mines et caméras se détruisent au laser
+    for (const t of this.traps) {
+      const d = t.shootable && t.rayHit ? t.rayHit(o, dir) : null;
+      if (d !== null && d < best) {
+        best = d;
+        hit = { kind: "trap", t };
+      }
+    }
     const end = o.clone().addScaledVector(dir, best);
     const muzzle = new THREE.Vector3(0.16, -0.12, -0.5).applyMatrix4(this.camera.matrixWorld);
     this.add(new Beam(muzzle, end, this.scene, this.furyT > 0 ? 0xffaa00 : this.tripleT > 0 ? 0x3dfcff : 0xff1744));
@@ -822,6 +962,12 @@ export class Engine {
     if (hit.kind === "robot" && hit.r) {
       hit.r.hit();
       this.add(new Burst(end, this.scene, { count: 30, color: 0xfff2a0, speed: 4, size: 0.05, life: 0.6, gravity: 6, additive: true }));
+      return true;
+    }
+    if (hit.kind === "trap" && hit.t) {
+      hit.t.onShot?.(this.trapEnv());
+      this.addPoints(15, "Bonus");
+      this.msg(`🎯 ${hit.t.name} détruite au laser ! +15`, "good");
       return true;
     }
     if (hit.kind === "wall") {
@@ -986,14 +1132,16 @@ export class Engine {
       const wish = forward.multiplyScalar(fwd).add(right.multiplyScalar(strafe));
       if (wish.lengthSq() > 1) wish.normalize();
       wish.multiplyScalar(speed);
-      this.vel.lerp(wish, Math.min(1, dt * 10));
+      // en l'air : on garde l'élan, avec un contrôle réduit (pas de virage à 90° en plein vol)
+      this.vel.lerp(wish, Math.min(1, dt * (this.grounded ? 10 : CFG.AIR_CONTROL)));
       this.pos.addScaledVector(this.vel, dt);
     }
     this.resolveCollisions(this.pos);
+    this.updateJump(dt);
 
-    // balancement de tête + pas
+    // balancement de tête + pas (pas de pas en l'air)
     const sp = this.vel.length();
-    if (sp > 0.4 && !this.slide) {
+    if (sp > 0.4 && !this.slide && this.grounded) {
       this.bob += dt * sp * 2.3;
       const idx = Math.floor(this.bob / Math.PI);
       if (idx !== this.stepIdx) {
@@ -1008,10 +1156,57 @@ export class Engine {
     const bobX = Math.cos(this.bob) * 0.025 * Math.min(1, sp / CFG.WALK);
     this.shake = Math.max(0, this.shake - dt);
     const sh = this.shake * 0.12;
-    this.camera.position.set(this.pos.x + (Math.random() - 0.5) * sh, this.eye + bobY * (flip ? -1 : 1) + (Math.random() - 0.5) * sh, this.pos.z + (Math.random() - 0.5) * sh);
-    this.camera.rotation.set(this.pitch + (Math.random() - 0.5) * sh * 0.3, this.yaw, this.roll + bobX * 0.3);
+    // saut : la caméra suit exactement la hauteur de collision (py) ; petit tassement à la réception
+    this.landDip = Math.max(0, this.landDip - dt * 0.9);
+    const jumpY = (this.py - this.landDip) * (flip ? -1 : 1);
+    this.camera.position.set(this.pos.x + (Math.random() - 0.5) * sh, this.eye + jumpY + bobY * (flip ? -1 : 1) + (Math.random() - 0.5) * sh, this.pos.z + (Math.random() - 0.5) * sh);
+    this.camera.rotation.set(this.pitch - this.landDip * 0.35 + (Math.random() - 0.5) * sh * 0.3, this.yaw, this.roll + bobX * 0.3);
     this.camera.translateX(bobX);
     this.camera.updateMatrixWorld();
+  }
+
+  /**
+   * Saut : impulsion, gravité, détection du sol, plafond (jamais à travers un linteau ou le plafond),
+   * temps de coyote + tampon d'appui. Aucun dégât possible : un saut raté ou une chute ne blessent jamais.
+   */
+  private updateJump(dt: number) {
+    this.jumpBuf = Math.max(0, this.jumpBuf - dt);
+    this.coyote = this.grounded ? CFG.COYOTE : Math.max(0, this.coyote - dt);
+    if (this.jumpBuf > 0 && this.coyote > 0 && !this.slide && this.teleportIn <= 0) {
+      this.jumpBuf = 0;
+      this.coyote = 0;
+      this.grounded = false;
+      this.vy = CFG.JUMP_V;
+      this.airTime = 0;
+      this.audio?.jump();
+      this.lookDY -= 30; // les mains accompagnent l'élan
+    }
+    if (this.grounded) return;
+    this.airTime += dt;
+    this.vy -= CFG.GRAVITY * dt;
+    this.py += this.vy * dt;
+    const flip = this.flipT > 0;
+    // au plafond (tête en bas) on « saute » vers le sol : même marge de sécurité
+    const headroom = flip ? WALL_H - CFG.EYE - CFG.HEAD - 0.25 : this.ceilingAt(this.pos) - CFG.EYE - CFG.HEAD;
+    if (this.py > headroom) {
+      this.py = Math.max(0, headroom);
+      if (this.vy > 0) {
+        this.vy = 0;
+        this.audio?.bonk();
+      }
+    }
+    if (this.py <= 0) {
+      const impact = -this.vy;
+      this.py = 0;
+      this.vy = 0;
+      this.grounded = true;
+      if (this.airTime > 0.12) {
+        this.audio?.land(Math.min(1, impact / 7));
+        this.landDip = Math.min(0.12, impact * 0.017);
+        this.lookDY += 20;
+        if (impact > 5 && !flip) this.add(new Burst(this.pos.clone().setY(0.05), this.scene, { count: 14, color: 0x6a6458, speed: 1.2, size: 0.05, life: 0.5, gravity: 2 }));
+      }
+    }
   }
 
   /** Cercle (joueur) contre murs de la grille + montants/battants des portes. */
@@ -1051,6 +1246,8 @@ export class Engine {
         if (Math.abs(d.center.x - p.x) > 3 || Math.abs(d.center.z - p.z) > 3) continue;
         for (const s of d.segments()) pushFromSegment(p, s.a, s.b, r + s.r);
       }
+      // pièges solides (pilier du laser rotatif, bloc de l'écraseur baissé)
+      for (const t of this.traps) if (t.collide && Math.abs(t.pos.x - p.x) < 3 && Math.abs(t.pos.z - p.z) < 3) t.collide(p, r);
     }
   }
 
@@ -1134,7 +1331,8 @@ export class Engine {
     // dalles mystère
     for (const p of this.pads) {
       p.update(this.elapsed);
-      if (!p.used && Math.hypot(p.pos.x - this.pos.x, p.pos.z - this.pos.z) < 0.8 && this.flipT <= 0) this.onPad(p);
+      // une dalle ne se déclenche que si on pose le pied dessus (pas en sautant par-dessus)
+      if (!p.used && Math.hypot(p.pos.x - this.pos.x, p.pos.z - this.pos.z) < 0.8 && this.flipT <= 0 && this.py < 0.1) this.onPad(p);
     }
     // fantômes
     const look = this.camera.getWorldDirection(new THREE.Vector3());
@@ -1176,35 +1374,28 @@ export class Engine {
     for (const it of this.items) if (!it.taken) it.update(this.elapsed, it === near, Math.hypot(it.pos.x - this.pos.x, it.pos.z - this.pos.z));
 
     // pièges intelligents
-    const env: TrapEnv = {
-      player: this.pos,
-      decoys: this.decoys.filter((d) => d.active).map((d) => d.pos),
-      robots: this.robots,
-      time: this.elapsed,
-      damage: (n, w) => this.damage(n, w, "trap"),
-      alarm: (at) => {
-        this.alarm(at, 22);
-        this.msg("🚨 Fil laser franchi : alarme ! Les robots arrivent", "bad");
-      },
-      add: (t) => this.add(t),
-      sound: (k, at) => {
-        const dist = at.distanceTo(this.pos);
-        if (dist > 18) return;
-        const v = Math.max(0.25, 1 - dist / 18);
-        const p = pan(at);
-        if (k === "warn") this.audio?.warnBeep(1700, v, p);
-        else if (k === "hiss") this.audio?.hiss(v, p);
-        else if (k === "spikes") this.audio?.spikes();
-        else if (k === "fire") this.audio?.fireWhoosh();
-        else this.audio?.alarm();
-      },
-    };
-    for (const t of this.traps) t.update(dt, env);
+    const env = this.trapEnv();
+    this.alarmMsgT = Math.max(0, this.alarmMsgT - dt);
+    for (const t of this.traps) {
+      t.update(dt, env);
+      // découverte : à vue (< 7 m) ou dès qu'il s'anime près de toi → affiché sur la carte ;
+      // la première rencontre de chaque type explique comment le passer
+      if (!t.discovered) {
+        const d = t.pos.distanceTo(this.pos);
+        if ((d < 7 || (d < 12 && t.state === "warning")) && this.los(this.pos, t.pos)) {
+          t.discovered = true;
+          if (!this.seenTraps.has(t.name)) {
+            this.seenTraps.add(t.name);
+            this.msg(`⚠️ ${t.name} — ${t.tip}`, "info");
+          }
+        }
+      }
+    }
 
     // serrures : bip quand le voyant passe au vert (si on est tout près)
     for (const [door, lock] of this.locks) if (lock.update(dt) && door.center.distanceTo(this.pos) < 6) this.audio?.warnBeep(2100, 0.6, pan(door.center));
 
-    const ctx = { player: this.pos, damage: (n: number, w: string, s: DamageSource) => this.damage(n, w, s), los: (a: THREE.Vector3, b: THREE.Vector3) => this.los(a, b), time: this.elapsed };
+    const ctx = { player: this.pos, damage: (n: number, w: string, s: DamageSource) => this.damage(n, w, s), los: (a: THREE.Vector3, b: THREE.Vector3) => this.los(a, b), time: this.elapsed, body: this.bodySpan() };
     for (const t of this.transients) t.update(dt, ctx);
     this.transients = this.transients.filter((t) => {
       if (t.done) {
@@ -1276,28 +1467,28 @@ export class Engine {
   }
 
   private doTeleport() {
-    // destination : une case du chemin, en avant (souvent) ou en arrière (parfois), loin des robots
+    // destination : une case du chemin EN AVANT (une porte n'est jamais punitive), loin des robots et des pièges
     const i = this.nearestPathIndex();
     const path = this.level.path;
-    const forward = Math.random() < 0.6;
-    let target = path[THREE.MathUtils.clamp(i + (forward ? 10 : -10), 2, path.length - 4)];
-    for (let tries = 0; tries < 20; tries++) {
-      const off = forward ? 6 + Math.floor(Math.random() * 12) : -(6 + Math.floor(Math.random() * 12));
-      const j = THREE.MathUtils.clamp(i + off, 2, path.length - 4);
+    let target = path[THREE.MathUtils.clamp(i + 8, 2, path.length - 4)];
+    for (let tries = 0; tries < 24; tries++) {
+      const j = THREE.MathUtils.clamp(i + 6 + ((tries * 5 + this.doorsOpened) % 12), 2, path.length - 4);
       const c = path[j];
+      const at = tileCenter(c.x, c.y);
       if (this.doorMap.has(key(c.x, c.y))) continue;
-      if (this.robots.some((r) => !r.dead && r.pos.distanceTo(tileCenter(c.x, c.y)) < 8)) continue;
+      if (this.robots.some((r) => !r.dead && r.pos.distanceTo(at) < 8)) continue;
+      if (this.traps.some((t) => t.pos.distanceTo(at) < 7)) continue;
       target = c;
       break;
     }
-    const before = i;
     this.pos.copy(tileCenter(target.x, target.y));
     this.vel.set(0, 0, 0);
+    this.py = 0;
+    this.vy = 0;
     this.fx.u.flash.value = 0.8;
     this.audio?.thud(0.8);
-    const after = this.nearestPathIndex();
-    if (after > before) this.msg("🌀 Le portail t'a fait AVANCER ! Regarde la carte (M)", "good");
-    else this.msg("🌀 Oups… le portail t'a renvoyé EN ARRIÈRE", "bad");
+    this.refreshExplored();
+    this.msg("🌀 Le portail t'a fait AVANCER ! Regarde la carte (M)", "good");
   }
 
   /**
@@ -1331,6 +1522,14 @@ export class Engine {
         if (door && !door.isOpen) break;
       }
     }
+  }
+
+  /** Effet de porte « Révélation » : dévoile la carte dans un rayon (en cases) + pièges proches 20 s. */
+  reveal(radius: number) {
+    const tx = toTile(this.pos.x);
+    const ty = toTile(this.pos.z);
+    for (let y = ty - radius; y <= ty + radius; y++) for (let x = tx - radius; x <= tx + radius; x++) if (Math.hypot(x - tx, y - ty) <= radius) this.explored.add(key(x, y));
+    this.visionT = Math.max(this.visionT, 20);
   }
 
   /** Forcer la mise à jour du brouillard (porte ouverte, téléportation). */
@@ -1446,7 +1645,7 @@ export class Engine {
     const touch = this.opts.touch;
     const nearDoor = !!this.hoverDoor && Math.abs(this.hoverDoor.theta) < 0.3;
     const lock = nearDoor ? this.locks.get(this.hoverDoor!) : undefined;
-    const trapClose = this.inv.kit > 0 && this.traps.some((t) => t.armed && Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z) < 3);
+    const trapClose = this.inv.kit > 0 && this.traps.some((t) => t.kit && t.armed && Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z) < 3);
     if (nearDoor && lock && !lock.unlocked) hint = lock.kind === "key" && this.inv.key > 0 ? `🗝️ ${touch ? "✋" : "E"} : utiliser la carte d'accès` : lock.label;
     else if (nearDoor) hint = touch ? "🚪 Appuie sur ✋ pour ouvrir" : "🚪 Clic ou E : ouvrir la porte";
     else if (this.nearItem) hint = null; // l'invite RAMASSER s'affiche à part
@@ -1513,7 +1712,8 @@ export class Engine {
       robots: this.robots.filter((r) => !r.dead && r.ready && r.alert && r.pos.distanceTo(this.pos) < 18).map((r) => r.pos),
       pads: this.pads.filter((p) => !p.used).map((p) => p.pos),
       items: this.items.filter((i) => !i.taken).map((i) => ({ x: i.pos.x, z: i.pos.z, color: `#${ITEM_INFO[i.kind].color.toString(16).padStart(6, "0")}` })),
-      traps: this.traps.map((t) => ({ x: t.pos.x, z: t.pos.z, armed: t.armed })),
+      // un piège n'apparaît qu'une fois repéré (ou pendant la vision de carte)
+      traps: this.traps.filter((t) => t.discovered || this.visionT > 0).map((t) => ({ x: t.pos.x, z: t.pos.z, armed: t.armed })),
       decoys: this.decoys.filter((d) => d.active).map((d) => d.pos),
     });
   }

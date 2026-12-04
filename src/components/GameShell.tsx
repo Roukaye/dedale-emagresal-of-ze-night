@@ -391,7 +391,7 @@ export default function GameShell() {
             <h1 className="title">DÉDALE</h1>
             <div className="subtitle">emagresal of ze night</div>
             <p className="pitch">
-              Un labyrinthe de laser game. Chaque porte peut tout changer : un bonus, un piège, un objet… et ses effets changent avec le temps ! Trouve la{" "}
+              Un labyrinthe de laser game. Chaque porte peut tout changer : un bonus, un objet, un portail… et ses effets changent avec le temps ! Trouve la{" "}
               <b className="green">SORTIE</b> avant la fin du chrono.
             </p>
 
