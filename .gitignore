@@ -9,3 +9,8 @@ next-env.d.ts
 *.log
 data/scores.json
 data/
+
+# notes de travail locales (non publiées)
+CLAUDE.md
+BRIEF-CLAUDE-CODE.md
+.claude/
