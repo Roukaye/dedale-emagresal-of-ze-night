@@ -121,6 +121,8 @@ button { font-family: inherit; cursor: pointer; }
 .login-help { font-size: 12px; opacity: 0.65; margin-top: 10px; }
 .login-msg { margin-top: 10px; color: #9dffbe; }
 .who { margin: 8px 0 14px; font-size: 16px; }
+.readme-link { display: block; margin: 14px 0 4px; padding: 10px 12px; border: 1px solid rgba(46, 242, 255, 0.35); border-radius: 8px; color: #7fd8ff; text-decoration: none; font-size: 13px; font-weight: 600; text-align: center; background: rgba(46, 242, 255, 0.06); }
+.readme-link:hover { background: rgba(46, 242, 255, 0.14); color: #fff; }
 .link { background: none; border: none; color: #7fd8ff; text-decoration: underline; font-size: 13px; margin-left: 8px; }
 .btn-start.big { font-size: 22px; padding: 16px 52px; margin: 0; }
 .btn-start:disabled { opacity: 0.5; cursor: default; transform: none; }

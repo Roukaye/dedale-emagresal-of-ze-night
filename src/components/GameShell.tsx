@@ -575,6 +575,9 @@ export default function GameShell() {
               {tab === "how" && (
                 <div className="board">
                   <HelpList touch={touch} />
+                  <a className="readme-link" href="https://github.com/Roukaye/dedale-emagresal-of-ze-night#comment-jouer" target="_blank" rel="noopener noreferrer">
+                    📖 Guide complet &amp; code source (README sur GitHub) ↗
+                  </a>
                 </div>
               )}
               {tab === "mine" && user && <MyResults me={user} refreshKey={refresh} />}
