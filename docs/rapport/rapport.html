@@ -7,74 +7,84 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Creepster&family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-/* VOICE occasion : un jeu, présenté à un jury
+/* VOICE occasion : un jeu, présenté à un jury — dernière version (sauts, pièges, appli installable)
    IDEA le dos d'une boîte de jeu vidéo : captures, pitch court, atouts, fiche technique
-   PICTURE les deux captures réelles + un schéma des commandes tactiles sur téléphone
+   PICTURE trois captures réelles (Facile · pièges · Difficile)
    COLOUR nuit #08090f, encre #eef1f7, cyan #2ef2ff (jeu), rouge #ff2b5a (titre), vert/orange/rouge pour les niveaux
    TYPE Creepster (nom du jeu) + Barlow Condensed (titres) + Inter (texte)
-   LAYOUT bandeau partenaire, titre, pitch + captures, atouts 2×2, niveaux + mobile, pied */
+   LAYOUT bandeau partenaire, titre, pitch, 3 captures, atouts 3×2, niveaux + « jouer », pied */
 @page { size: A4; margin: 0; }
 * { box-sizing: border-box; min-width: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-:root { --bg: #08090f; --ink: #eef1f7; --mute: #99a0b4; --rule: rgba(255,255,255,.12); --cyan: #2ef2ff; --red: #ff2b5a; --green: #3dff7a; --orange: #ffb13d; }
+:root { --bg: #08090f; --ink: #eef1f7; --mute: #99a0b4; --soft: #c9cedc; --rule: rgba(255,255,255,.12); --cyan: #2ef2ff; --red: #ff2b5a; --green: #3dff7a; --orange: #ffb13d; --violet: #b06bff; }
 html, body { margin: 0; background: #1a1a1a; }
-body { font: 8.6pt/1.45 "Inter", Arial, sans-serif; color: var(--ink); }
+body { font: 8.2pt/1.42 "Inter", Arial, sans-serif; color: var(--ink); }
 .page { width: 210mm; height: 297mm; margin: 0 auto; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
-h2 { font: 700 13.5pt/1.05 "Barlow Condensed", "Arial Narrow", sans-serif; letter-spacing: .01em; margin: 0 0 2mm; }
+h2 { font: 700 13pt/1.05 "Barlow Condensed", "Arial Narrow", sans-serif; letter-spacing: .01em; margin: 0 0 2mm; }
 p { margin: 0; }
+b, strong { font-weight: 600; color: #fff; }
 
 /* bandeau partenaire */
-.partner { display: flex; align-items: center; justify-content: space-between; padding: 6mm 12mm 5mm; background: #000; border-bottom: .4mm solid var(--red); }
-.partner img { height: 17mm; display: block; }
-.partner .ctx { text-align: right; font-size: 8.4pt; color: var(--mute); line-height: 1.5; }
-.partner .ctx b { display: block; color: var(--ink); font-size: 10.5pt; font-weight: 600; }
+.partner { display: flex; align-items: center; justify-content: space-between; padding: 3.6mm 12mm 3mm; background: #000; border-bottom: .4mm solid var(--red); }
+.partner img { height: 12.5mm; display: block; }
+.partner .ctx { text-align: right; font-size: 8.2pt; color: var(--mute); line-height: 1.5; }
+.partner .ctx b { display: block; color: var(--ink); font-size: 10.5pt; }
 
 .wrap { padding: 0 12mm; }
 
 /* titre */
-.hero { display: flex; align-items: center; gap: 4.5mm; padding-top: 6mm; }
-.hero .icon { width: 15mm; height: 15mm; flex: none; }
-.hero h1 { font: 400 36pt/.9 "Creepster", cursive; color: var(--red); margin: 0; letter-spacing: .02em; text-shadow: 0 0 5mm rgba(255,43,90,.45); }
-.hero .sub { font: 600 11pt/1 "Barlow Condensed", sans-serif; color: var(--cyan); letter-spacing: .18em; margin-top: 1.4mm; }
+.hero { display: flex; align-items: center; justify-content: space-between; gap: 4mm; padding-top: 4mm; }
+.brand { display: flex; align-items: center; gap: 4.5mm; }
+.hero .icon { width: 14mm; height: 14mm; flex: none; }
+.hero h1 { font: 400 34pt/.9 "Creepster", cursive; color: var(--red); margin: 0; letter-spacing: .02em; text-shadow: 0 0 5mm rgba(255,43,90,.45); }
+.hero .sub { font: 600 10.5pt/1 "Barlow Condensed", sans-serif; color: var(--cyan); letter-spacing: .18em; margin-top: 1.4mm; }
+.badges { display: flex; flex-wrap: wrap; gap: 1.4mm; justify-content: flex-end; max-width: 104mm; }
+.badge { font: 600 7pt/1 "Inter", sans-serif; padding: 1.3mm 2.4mm; border-radius: 4mm; border: .3mm solid var(--c); color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); white-space: nowrap; }
 
-.pitch { font-size: 10.6pt; line-height: 1.5; margin-top: 4.5mm; max-width: 168mm; }
-.pitch strong { font-weight: 600; color: #fff; }
+.pitch { font-size: 10pt; line-height: 1.48; margin-top: 3.6mm; }
 
 /* captures */
-.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm; margin-top: 5mm; }
+.shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3.4mm; margin-top: 4mm; }
 .shot { margin: 0; }
-.shot .frame { border-radius: 3.4mm; padding: 1.3mm; background: #191b25; border: .35mm solid #333748; }
-.shot img { width: 100%; height: 42mm; object-fit: cover; object-position: center top; display: block; border-radius: 2.4mm; }
-.shot figcaption { margin-top: 1.6mm; font-size: 7.8pt; color: var(--mute); }
-.shot figcaption b { color: var(--c); font-weight: 600; }
+.shot .frame { border-radius: 3mm; padding: 1.1mm; background: #191b25; border: .35mm solid #333748; }
+.shot img { width: 100%; height: 30mm; object-fit: cover; object-position: center 40%; display: block; border-radius: 2.1mm; }
+.shot figcaption { margin-top: 1.3mm; font-size: 7.4pt; color: var(--mute); }
+.shot figcaption b { color: var(--c); }
 
 /* atouts */
-.features { display: grid; grid-template-columns: 1fr 1fr; gap: 4.5mm 8mm; margin-top: 6mm; padding-top: 5mm; border-top: 1px solid var(--rule); }
-.feat { display: grid; grid-template-columns: 10mm 1fr; gap: 3mm; align-items: start; }
-.feat svg { width: 10mm; height: 10mm; }
-.feat h3 { font: 700 11.5pt/1.1 "Barlow Condensed", sans-serif; margin: .3mm 0 .8mm; }
-.feat p { color: #c9cedc; }
+.features { display: grid; grid-template-columns: 1fr 1fr; gap: 3.6mm 7mm; margin-top: 4.6mm; padding-top: 4.2mm; border-top: 1px solid var(--rule); }
+.feat { display: grid; grid-template-columns: 9mm 1fr; gap: 2.8mm; align-items: start; }
+.feat svg { width: 9mm; height: 9mm; }
+.feat h3 { font: 700 11pt/1.1 "Barlow Condensed", sans-serif; margin: .2mm 0 .7mm; }
+.feat p { color: var(--soft); }
+.feat .new { font: 700 6.4pt/1 "Inter", sans-serif; color: #08090f; background: var(--green); border-radius: 1mm; padding: .5mm 1.1mm; margin-left: 1.4mm; vertical-align: .4mm; letter-spacing: .04em; }
 
-/* niveaux + mobile */
-.lower { display: grid; grid-template-columns: 1.08fr 1fr; gap: 8mm; margin-top: 6mm; padding-top: 5mm; border-top: 1px solid var(--rule); }
-table { width: 100%; border-collapse: collapse; font-size: 8.2pt; }
-th { text-align: left; font: 700 11pt/1 "Barlow Condensed", sans-serif; padding: 0 1.6mm 1.8mm; color: var(--c); border-bottom: .5mm solid var(--c); }
+/* niveaux + jouer */
+.lower { display: grid; grid-template-columns: 1fr 1fr; gap: 7mm; margin-top: 4.6mm; padding-top: 4.2mm; border-top: 1px solid var(--rule); }
+table { width: 100%; border-collapse: collapse; font-size: 7.9pt; }
+th { text-align: left; font: 700 10.5pt/1 "Barlow Condensed", sans-serif; padding: 0 1.4mm 1.6mm; color: var(--c); border-bottom: .5mm solid var(--c); }
 th:first-child { border: 0; }
-td { padding: 1.35mm 1.6mm; border-bottom: 1px solid var(--rule); vertical-align: top; }
+td { padding: 1.1mm 1.4mm; border-bottom: 1px solid var(--rule); vertical-align: top; }
 td:first-child { color: var(--mute); padding-left: 0; white-space: nowrap; }
 tr:last-child td { border-bottom: 0; font-weight: 700; }
-.note { margin-top: 2.2mm; font-size: 7.8pt; color: var(--mute); }
+.note { margin-top: 2mm; font-size: 7.5pt; color: var(--mute); }
 
-.mobile svg { width: 100%; height: auto; display: block; margin: .5mm 0 2.4mm; }
-.mobile ul { margin: 0; padding: 0; list-style: none; }
-.mobile li { padding-left: 3.6mm; position: relative; margin: .9mm 0; color: #c9cedc; }
-.mobile li::before { content: ""; position: absolute; left: 0; top: 1.6mm; width: 1.4mm; height: 1.4mm; background: var(--green); border-radius: 50%; }
+.play-box { border: .35mm solid rgba(61,255,122,.45); border-radius: 3mm; padding: 3.2mm 3.6mm; background: linear-gradient(160deg, rgba(61,255,122,.07), rgba(46,242,255,.04)); }
+.play-box h2 { color: var(--green); margin-bottom: 1.6mm; }
+.play-box ul { margin: 0; padding: 0; list-style: none; }
+.play-box li { padding-left: 3.6mm; position: relative; margin: 1mm 0; color: var(--soft); }
+.play-box li::before { content: ""; position: absolute; left: 0; top: 1.55mm; width: 1.4mm; height: 1.4mm; background: var(--green); border-radius: 50%; }
+.app-tip { margin-top: 2mm; padding-top: 2mm; border-top: 1px dashed rgba(255,255,255,.18); color: var(--soft); }
+.app-tip b { color: var(--cyan); }
+.chips { display: flex; flex-wrap: wrap; gap: 1.3mm; margin-top: 2.2mm; }
+.chip { font-size: 7.1pt; padding: .8mm 1.9mm; border-radius: 3mm; background: #151826; border: .25mm solid #343a52; color: var(--ink); white-space: nowrap; }
+.chip kbd { font: 700 6.6pt/1 "Inter", sans-serif; color: var(--cyan); margin-left: .8mm; }
 
 /* pied */
-footer { margin-top: auto; display: flex; align-items: flex-end; justify-content: space-between; padding: 5mm 12mm 7mm; border-top: 1px solid var(--rule); }
-.play { font-size: 8pt; color: var(--mute); }
-.play a { display: block; font: 700 15pt/1.15 "Barlow Condensed", sans-serif; color: var(--green); text-decoration: none; margin-top: .6mm; }
-.stack { font-size: 7.6pt; color: var(--mute); text-align: right; line-height: 1.6; }
-.stack b { color: var(--ink); font-weight: 600; }
+footer { margin-top: auto; display: flex; align-items: flex-end; justify-content: space-between; padding: 3.2mm 12mm 5mm; border-top: 1px solid var(--rule); }
+.play { font-size: 7.8pt; color: var(--mute); }
+.play a { display: block; font: 700 14.5pt/1.15 "Barlow Condensed", sans-serif; color: var(--green); text-decoration: none; margin-top: .6mm; }
+.stack { font-size: 7.4pt; color: var(--mute); text-align: right; line-height: 1.6; }
+.stack b { color: var(--ink); }
 </style>
 </head>
 <body>
@@ -87,22 +97,36 @@ footer { margin-top: auto; display: flex; align-items: flex-end; justify-content
 
   <div class="wrap">
     <div class="hero">
-      <img class="icon" src="logo-dedale.svg" alt="">
-      <div>
-        <h1>DÉDALE</h1>
-        <div class="sub">EMAGRESAL OF ZE NIGHT</div>
+      <div class="brand">
+        <img class="icon" src="logo-dedale.svg" alt="">
+        <div>
+          <h1>DÉDALE</h1>
+          <div class="sub">EMAGRESAL OF ZE NIGHT</div>
+        </div>
+      </div>
+      <div class="badges">
+        <span class="badge" style="--c: var(--cyan)">3D · première personne</span>
+        <span class="badge" style="--c: var(--orange)">Contre la montre</span>
+        <span class="badge" style="--c: var(--red)">10 types de pièges</span>
+        <span class="badge" style="--c: var(--green)">Classements en ligne</span>
+        <span class="badge" style="--c: var(--violet)">PC · téléphone · appli</span>
       </div>
     </div>
 
     <p class="pitch">
-      Un labyrinthe 3D de laser game, vécu à la première personne. Lampe et pistolet en main, trouve la sortie avant la fin du chrono.
-      <strong>Chaque porte cache un effet qui change avec le temps</strong>&nbsp;: elle peut te sauver, te piéger ou tout renverser.
+      Un labyrinthe 3D de laser game, vécu à la première personne. Lampe torche et pistolet laser en main, <strong>cours, saute et esquive</strong>
+      pour trouver la sortie avant la fin du chrono. Derrière chaque porte, un effet caché qui change avec le temps&nbsp;; dans les couloirs,
+      des pièges, des robots et des fantômes. <strong>Aucune partie ne ressemble à la précédente.</strong>
     </p>
 
     <div class="shots">
       <figure class="shot" style="--c: var(--green)">
         <div class="frame"><img src="shot-facile.jpg" alt="Niveau Facile"></div>
         <figcaption><b>Facile</b> · couloirs éclairés, flèches d'aide</figcaption>
+      </figure>
+      <figure class="shot" style="--c: var(--orange)">
+        <div class="frame"><img src="shot-pieges.jpg" alt="Grille laser et sol électrifié"></div>
+        <figcaption><b>Pièges</b> · grille laser et sol électrifié</figcaption>
       </figure>
       <figure class="shot" style="--c: var(--red)">
         <div class="frame"><img src="shot-difficile.jpg" alt="Niveau Difficile"></div>
@@ -112,20 +136,28 @@ footer { margin-top: auto; display: flex; align-items: flex-end; justify-content
 
     <div class="features">
       <div class="feat">
-        <svg viewBox="0 0 40 40" fill="none" stroke="#2ef2ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M9 36V7a2 2 0 0 1 2-2h18a2 2 0 0 1 2 2v29"/><path d="M5 36h30"/><path d="M14 36V10h12v26"/><circle cx="23" cy="23" r="1.6" fill="#2ef2ff"/><path d="M20 15v3" stroke="#ff2b5a"/></svg>
-        <div><h3>Des portes imprévisibles</h3><p>16 effets cachés : téléportation, gravité inversée, feu, soin, bouclier, temps en plus ou en moins. Le bon ordre déclenche une séquence secrète.</p></div>
+        <svg viewBox="0 0 40 40" fill="none" stroke="#2ef2ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M9 36V7a2 2 0 0 1 2-2h18a2 2 0 0 1 2 2v29"/><path d="M5 36h30"/><path d="M14 36V10h12v26"/><circle cx="23" cy="23" r="1.6" fill="#2ef2ff"/><path d="M20 15v3" stroke="#3dff7a"/></svg>
+        <div><h3>Des portes à surprises</h3><p>Lampe, pistolet, soin, bouclier, temps bonus, portail, gravité inversée, carte révélée… L'effet change chaque minute et <b>ouvrir une porte ne punit jamais</b>. Verrous à timing, à rythme ou à carte d'accès, et séquences secrètes.</p></div>
+      </div>
+      <div class="feat">
+        <svg viewBox="0 0 40 40" fill="none" stroke="#2ef2ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 34h32"/><path d="M8 34l3-12 3 12M16 34l3-14 3 14M24 34l3-12 3 12" stroke="#ff2b5a"/><path d="M6 12h28" stroke="#ff2b5a" stroke-dasharray="3 2"/><circle cx="6" cy="12" r="2"/><circle cx="34" cy="12" r="2"/></svg>
+        <div><h3>10 pièges intelligents<span class="new">NOUVEAU</span></h3><p>Pics rétractables, grilles laser, sol électrifié, jets de feu, écraseurs, mines, laser rotatif, fausses dalles, caméras-sentinelles, fils d'alarme. Chacun prévient avant de frapper et peut se déclencher en séquence.</p></div>
+      </div>
+      <div class="feat">
+        <svg viewBox="0 0 40 40" fill="none" stroke="#2ef2ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M20 30V8M13 15l7-7 7 7"/><path d="M8 36h24" stroke="#3dff7a"/><path d="M30 20l-4 6h5l-4 6" stroke="#ffb13d"/></svg>
+        <div><h3>Sauter, esquiver, contrer<span class="new">NOUVEAU</span></h3><p>Saute par-dessus les lasers bas et les pics. Ramasse des outils&nbsp;: IEM qui coupe l'électronique, flash UV, leurre qui fait sauter les mines, kit de désamorçage. Le laser détruit caméras, mines et murs fissurés.</p></div>
       </div>
       <div class="feat">
         <svg viewBox="0 0 40 40" fill="none" stroke="#2ef2ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="10" y="8" width="20" height="14" rx="3"/><path d="M14 15h12" stroke="#ff2b5a"/><path d="M20 4v4M13 22l-2 12M27 22l2 12M10 34h6M24 34h6"/><path d="M30 16h7" stroke="#ff2b5a"/></svg>
-        <div><h3>Des robots qui chassent</h3><p>Ils patrouillent, te repèrent et tirent au laser. Ton pistolet les abat et ouvre des raccourcis dans les murs fissurés.</p></div>
+        <div><h3>Robots et fantômes</h3><p>Les robots patrouillent, entendent, chargent et tirent des lasers visibles. Un robot doré rare rapporte gros. En Difficile, des fantômes traversent les murs&nbsp;: chasse-les à la lampe ou au flash UV.</p></div>
       </div>
       <div class="feat">
-        <svg viewBox="0 0 40 40" fill="none" stroke="#2ef2ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M6 17h10l4-3v12l-4-3H6z"/><path d="M24 12l12-5M24 20h13M24 28l12 5" stroke="#ffb13d"/></svg>
-        <div><h3>La nuit comme décor</h3><p>Zones obscures à la lampe torche, lumières qui vacillent, brouillard, ombres et sons d'horreur générés en direct.</p></div>
+        <svg viewBox="0 0 40 40" fill="none" stroke="#2ef2ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="7" y="7" width="26" height="26" rx="5"/><circle cx="14" cy="14" r="2" fill="#ffb13d" stroke="none"/><circle cx="26" cy="14" r="2" fill="#ffb13d" stroke="none"/><circle cx="20" cy="20" r="2" fill="#ffb13d" stroke="none"/><circle cx="14" cy="26" r="2" fill="#ffb13d" stroke="none"/><circle cx="26" cy="26" r="2" fill="#ffb13d" stroke="none"/></svg>
+        <div><h3>Chaque partie est unique</h3><p>Le labyrinthe de chaque niveau reste fixe, mais un code de partie tire le thème des pièges, les objets, les verrous, les patrouilles et les événements. La carte se dévoile au fil de l'exploration.</p></div>
       </div>
       <div class="feat">
         <svg viewBox="0 0 40 40" fill="none" stroke="#2ef2ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M12 6h16v8a8 8 0 0 1-16 0z"/><path d="M12 9H6v2a6 6 0 0 0 6 6M28 9h6v2a6 6 0 0 1-6 6"/><path d="M20 22v6M14 34h12M16 34l1-6h6l1 6"/></svg>
-        <div><h3>Classements en ligne</h3><p>Compte par pseudo, scores en base de données. Top 7 par niveau et classement global qui additionne tes records.</p></div>
+        <div><h3>Classements en ligne</h3><p>Compte par pseudo, scores enregistrés en base de données. Top 7 par niveau et classement global qui additionne tes meilleurs records.</p></div>
       </div>
     </div>
 
@@ -138,41 +170,38 @@ footer { margin-top: auto; display: flex; align-items: flex-end; justify-content
             <tr><td>Labyrinthe</td><td>25 × 25</td><td>31 × 31</td><td>35 × 35</td></tr>
             <tr><td>Chrono</td><td>7:00</td><td>6:30</td><td>6:00</td></tr>
             <tr><td>Robots</td><td>2</td><td>5 rapides</td><td>7 blindés</td></tr>
-            <tr><td>En plus</td><td>Flèches</td><td>Dalles « ? »</td><td>Fantômes</td></tr>
+            <tr><td>Pièges</td><td>Simples</td><td>Combinés</td><td>En séquences</td></tr>
+            <tr><td>En plus</td><td>Flèches d'aide</td><td>Dalles « ? »</td><td>Fantômes</td></tr>
             <tr><td>Ambiance</td><td>Lumineuse</td><td>Sombre</td><td>Quasi noire</td></tr>
             <tr><td>Score</td><td>× 1</td><td>× 1,5</td><td>× 2,2</td></tr>
           </tbody>
         </table>
-        <p class="note">Chaque niveau garde le même labyrinthe d'une partie à l'autre&nbsp;: on apprend, on optimise, on rejoue.</p>
+        <p class="note">La difficulté vient du comportement des pièges, pas de dégâts gonflés. Seuls robots, fantômes et pièges font perdre de la vie.</p>
       </div>
 
-      <div class="mobile">
-        <h2>Conçu pour le téléphone</h2>
-        <svg viewBox="0 0 300 140" font-family="Inter, Arial" font-size="9">
-          <rect x="22" y="14" width="256" height="118" rx="18" fill="#141623" stroke="#3a3e52" stroke-width="2"/>
-          <rect x="34" y="24" width="232" height="98" rx="8" fill="#0c0d16"/>
-          <path d="M150 24v98" stroke="#2a2d3e" stroke-dasharray="3 4"/>
-          <circle cx="78" cy="86" r="22" fill="none" stroke="#3dff7a" stroke-opacity=".55" stroke-width="2"/>
-          <circle cx="86" cy="80" r="9" fill="#3dff7a"/>
-          <path d="M178 66c12-8 30-8 42 0" fill="none" stroke="#2ef2ff" stroke-width="2"/>
-          <path d="M214 60l6 6-8 3" fill="none" stroke="#2ef2ff" stroke-width="2"/>
-          <circle cx="240" cy="96" r="15" fill="none" stroke="#ff2b5a" stroke-width="2"/>
-          <circle cx="240" cy="96" r="5" fill="#ff2b5a"/>
-          <text x="58" y="44" fill="#3dff7a">Se déplacer</text>
-          <text x="172" y="50" fill="#2ef2ff">Glisser pour regarder</text>
-          <text x="219" y="99" fill="#ff2b5a" text-anchor="end">Ouvrir · Tirer</text>
-        </svg>
+      <div class="play-box">
+        <h2>Jouer : un lien suffit</h2>
         <ul>
-          <li>Plein écran en paysage, commandes sous les pouces.</li>
-          <li>Son immersif, même iPhone en mode silencieux.</li>
-          <li>Aucune installation : un lien suffit.</li>
+          <li>Directement dans le navigateur, via le lien ci-joint, sans rien télécharger.</li>
+          <li>Sur ordinateur à la souris et au clavier, ou sur téléphone et tablette en tactile.</li>
         </ul>
+        <p class="app-tip"><b>Meilleure expérience&nbsp;:</b> sur téléphone, installe le jeu comme une appli (iPhone&nbsp;: Partager puis « Sur l'écran d'accueil »&nbsp;; Android&nbsp;: « Installer l'application »). Il s'ouvre en plein écran, sans aucune barre.</p>
+        <div class="chips">
+          <span class="chip">❓ Aide<kbd>H</kbd></span>
+          <span class="chip">⏸ Pause<kbd>P</kbd></span>
+          <span class="chip">⚙ Paramètres<kbd>O</kbd></span>
+          <span class="chip">🗺️ Carte<kbd>M</kbd></span>
+          <span class="chip">⛶ Plein écran<kbd>G</kbd></span>
+          <span class="chip">🔊 Son<kbd>N</kbd></span>
+          <span class="chip">⤒ Saut<kbd>Espace</kbd></span>
+          <span class="chip">💡 Conseils à chaque nouveau piège</span>
+        </div>
       </div>
     </div>
   </div>
 
   <footer>
-    <div class="play">Jouer maintenant, idéalement sur téléphone
+    <div class="play">Jouer maintenant, sur ordinateur ou téléphone
       <a href="https://dedale-emagresal-of-ze-night.vercel.app">dedale-emagresal-of-ze-night.vercel.app</a></div>
     <div class="stack"><b>Next.js · Three.js · Web Audio · Supabase · Vercel</b><br>Graphismes, sons et musiques générés par le code, libres de droits</div>
   </footer>

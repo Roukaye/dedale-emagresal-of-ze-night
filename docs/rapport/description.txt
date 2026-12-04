@@ -1,13 +1,26 @@
 DÉDALE — emagresal of ze night
-Défi Laser Game Evolution · Nuit de l'Info 2026
-https://dedale-emagresal-of-ze-night.vercel.app
+Défi « Dédale emagresal of ze night » · Laser Game Evolution · Nuit de l'Info 2026
+Jouer : https://dedale-emagresal-of-ze-night.vercel.app
 
 Accroche :
-Un labyrinthe 3D de laser game à la première personne, où chaque porte peut te sauver ou te perdre.
+Un labyrinthe 3D de laser game à la première personne : cours, saute, esquive les pièges et trouve la sortie avant la fin du chrono.
 
-Description :
-Lampe torche et pistolet laser en main, tu dois trouver la sortie d'un labyrinthe plongé dans la nuit avant la fin du chrono. Chaque porte cache un effet qui change avec le temps : bonus, piège, téléportation, gravité inversée, temps gagné ou perdu. Certaines séquences de portes débloquent des effets secrets, les murs fissurés s'abattent au laser pour ouvrir des raccourcis, et des robots te traquent en tirant à vue.
+Le jeu :
+Lampe torche et pistolet laser en main, tu es lâché dans un labyrinthe plongé dans la nuit. Derrière chaque porte se cache un effet qui change toutes les minutes : lampe, pistolet, soin, bouclier, temps bonus, portail, gravité inversée, carte révélée… Ouvrir une porte ne punit jamais. Le danger est ailleurs : dix types de pièges (pics rétractables, grilles laser, sol électrifié, jets de feu, écraseurs, mines, laser rotatif, fausses dalles, caméras-sentinelles, fils d'alarme), des robots qui patrouillent et tirent au laser, et des fantômes qui traversent les murs en mode Difficile.
 
-Trois niveaux, Facile, Moyen et Difficile, ont chacun leur propre labyrinthe, leur ambiance et leur multiplicateur de score. Le mode Difficile ajoute des fantômes et une obscurité presque totale. Les comptes par pseudo et les classements en ligne (Top 7 par niveau et classement global) sont enregistrés en base de données.
+Chaque piège prévient avant de frapper. On le passe au timing, en sautant par-dessus, ou avec les bons outils ramassés en route : IEM, flash UV, leurre, kit de désamorçage, carte d'accès. Le pistolet abat les robots, détruit mines et caméras, et ouvre des raccourcis dans les murs fissurés.
 
-Le jeu se lance dans le navigateur, sans installation. Il se joue à la souris et au clavier ou en mode tactile, et donne le meilleur de lui-même sur téléphone. Graphismes, sons et musiques sont générés par le code et libres de droits.
+Ce que nous avons réalisé :
+- Un vrai jeu 3D dans le navigateur, avec mains visibles, saut, lampe torche aux ombres réelles et rendu cinématographique (brouillard, bloom, grain, lumières qui vacillent).
+- Trois niveaux (Facile, Moyen, Difficile), chacun avec son labyrinthe fixe, son ambiance et son multiplicateur de score.
+- Des parties toutes différentes : un code de partie tire le thème des pièges, les objets, les verrous, les patrouilles et les événements. La carte se dévoile au fil de l'exploration.
+- Des portes aux effets cachés et changeants, des verrous à timing, à rythme ou à carte, et des séquences de portes secrètes.
+- Comptes par pseudo et classements en ligne enregistrés en base de données : Top 7 par niveau et classement global.
+- Une aide intégrée, la pause, des paramètres (commandes, sensibilité), une carte agrandissable, des conseils à chaque nouveau piège et des raccourcis clavier.
+- Graphismes, sons et musiques entièrement générés par le code, donc libres de droits.
+
+Comment jouer :
+Le jeu se lance directement depuis le lien ci-joint, sans rien télécharger, sur ordinateur (souris et clavier) comme sur téléphone ou tablette (commandes tactiles). Pour la meilleure expérience, sur téléphone, ajoute le jeu à ton écran d'accueil (iPhone : Partager puis « Sur l'écran d'accueil » ; Android : « Installer l'application ») : il s'ouvre alors en plein écran, comme une vraie appli.
+
+À vous de jouer :
+Nous serions ravis que vous releviez le défi. Choisissez votre niveau, entrez un pseudo et tentez de sortir du Dédale avant la fin du chrono. Saurez-vous battre nos records et grimper au classement ?
