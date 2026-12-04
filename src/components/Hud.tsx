@@ -3,6 +3,10 @@
 import type { HudState } from "@/game/engine";
 import { HelpList } from "./Help";
 import { DIFFS } from "@/game/difficulty";
+import { ITEM_INFO } from "@/game/items";
+
+/** Objets utilisables (touches 1 à 4). */
+const USABLE = ["emp", "uv", "decoy", "kit"] as const;
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
@@ -16,7 +20,9 @@ export default function Hud({
   onSettings,
   onFullscreen,
   isFs,
+  onPickup,
 }: {
+  onPickup?: () => void;
   s: HudState | null;
   mapRef: React.RefObject<HTMLCanvasElement | null>;
   touch: boolean;
@@ -96,10 +102,10 @@ export default function Hud({
 
           <div className="hud-items">
             <div className={`item ${s.hasFlashlight ? "" : "off"} ${s.flashOn ? "on" : ""}`}>
-              {!touch && <div className="k">F</div>}
+              {!touch && <div className="k">F · L</div>}
               <div className="n">🔦</div>
               {s.hasFlashlight ? (
-                <div className="batt">
+                <div className={`batt ${s.flashLocked ? "locked" : ""}`}>
                   <div style={{ width: `${s.battery}%` }} />
                 </div>
               ) : (
@@ -111,10 +117,44 @@ export default function Hud({
               <div className="n">🔫</div>
               <div className="sub">{s.hasGun ? `${s.shots} tirs` : "à trouver"}</div>
             </div>
+            <div className="inv">
+              {USABLE.map((k, i) => (
+                <div key={k} className={`inv-slot ${s.inv[k] ? "" : "empty"}`} title={`${ITEM_INFO[k].label} — ${ITEM_INFO[k].desc}`}>
+                  <span className="k">{i + 1}</span>
+                  <span className="n">{ITEM_INFO[k].icon}</span>
+                  <span className="c">{s.inv[k]}</span>
+                </div>
+              ))}
+              {s.inv.key > 0 && (
+                <div className="inv-slot" title={ITEM_INFO.key.desc}>
+                  <span className="n">🗝️</span>
+                  <span className="c">{s.inv.key}</span>
+                </div>
+              )}
+            </div>
           </div>
+          {touch && s.inv.key > 0 && <div className="key-badge">🗝️ ×{s.inv.key}</div>}
 
           <div className="crosshair" />
-          {s.hint && <div className="hint">{s.hint}</div>}
+          {s.nearItem ? (
+            <button
+              className={`pickup-prompt ${s.nearItem.full ? "full" : ""}`}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onPickup?.();
+              }}
+            >
+              {!touch && <kbd>F</kbd>}
+              <span className="pi">{s.nearItem.icon}</span>
+              <span>
+                <b>RAMASSER</b> {s.nearItem.label}
+                {s.nearItem.full && <small> · plein</small>}
+              </span>
+            </button>
+          ) : (
+            s.hint && <div className="hint">{s.hint}</div>
+          )}
 
           {s.card && (
             <div key={s.card.id} className={`fx-card ${s.card.kind}`}>
@@ -147,6 +187,8 @@ export default function Hud({
           <span className="lg door">▬ porte</span>
           <span className="lg exit">★ sortie</span>
           <span className="lg brk">■ mur fissuré</span>
+          <span className="lg itm">◆ objet</span>
+          <span className="lg trp">▲ piège</span>
           {!touch && <span className="lg key">M</span>}
         </div>
       </div>

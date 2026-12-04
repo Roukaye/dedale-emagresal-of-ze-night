@@ -367,6 +367,7 @@ export default function GameShell() {
         onSettings={touchDevice ? undefined : openSettings}
         onFullscreen={fsOk ? toggleFs : undefined}
         isFs={isFs}
+        onPickup={() => engine.current?.pickup()}
       />
       {phase === "playing" && touch && !paused && <TouchControls engine={engine} hud={hud} />}
 

@@ -3,6 +3,7 @@
 // Les fantômes traversent les murs, approchent lentement et fuient la lampe torche.
 import * as THREE from "three";
 import type { PadEffect } from "./difficulty";
+import type { GhostKind } from "./run";
 import { tileCenter } from "./world";
 
 function glyphTexture(text: string, color: string) {
@@ -96,10 +97,19 @@ export class Ghost {
   private exposure = 0;
   private mat: THREE.MeshBasicMaterial;
   private body: THREE.Mesh;
-  private phase = Math.random() * 10;
+  private phase: number;
   hunting = false;
+  /** éclairé par la lampe en ce moment (la lampe s'épuise plus vite) */
+  lit = false;
+  /** bruit qui l'attire (leurre) */
+  lure: THREE.Vector3 | null = null;
 
-  constructor(x: number, y: number, public delay: number, scene: THREE.Scene) {
+  /**
+   * @param kind caractère tiré par la graine de partie :
+   *  stalker = te traque · shy = n'avance que quand tu lui tournes le dos · drifter = erre, ne chasse que de près
+   */
+  constructor(x: number, y: number, public delay: number, scene: THREE.Scene, public kind: GhostKind = "stalker") {
+    this.phase = (x * 7.3 + y * 3.1) % 10;
     ghostGeo ??= (() => {
       const body = new THREE.CylinderGeometry(0.28, 0.6, 1.5, 18, 6, true);
       // ourlet ondulé en bas du drap
@@ -138,12 +148,30 @@ export class Ghost {
   /**
    * @param flash direction de la lampe (null si éteinte)
    */
-  update(dt: number, time: number, player: THREE.Vector3, eye: THREE.Vector3, flash: THREE.Vector3 | null, speed: number): GhostEvent {
+  /** Flash UV : disparaît d'un coup (revient plus tard, loin de toi). */
+  banish() {
+    if (!this.active || this.gone > 0) return false;
+    this.exposure = 0;
+    this.gone = 25;
+    this.lit = false;
+    return true;
+  }
+
+  get present() {
+    return this.active && this.gone <= 0 && this.vis > 0.05;
+  }
+
+  /**
+   * @param flash direction de la lampe (null si éteinte)
+   * @param look direction du regard (pour le fantôme timide)
+   */
+  update(dt: number, time: number, player: THREE.Vector3, eye: THREE.Vector3, flash: THREE.Vector3 | null, speed: number, look?: THREE.Vector3): GhostEvent {
     if (!this.active) {
       if (time < this.delay) return null;
       this.active = true;
     }
     let ev: GhostEvent = null;
+    this.lit = false;
     if (this.gone > 0) {
       this.gone -= dt;
       this.vis = Math.max(0, this.vis - dt * 2);
@@ -154,13 +182,18 @@ export class Ghost {
       this.vis = Math.min(1, this.vis + dt * 0.5);
       const to = player.clone().sub(this.pos).setY(0);
       const dist = to.length();
-      this.hunting = dist < 18;
+      const range = this.kind === "drifter" ? 10 : 18;
+      this.hunting = dist < range;
       // lampe torche braquée dessus → il recule et s'efface
       let lit = false;
       if (flash && dist < 13) {
         const d = this.pos.clone().setY(1.2).sub(eye).normalize();
         lit = d.dot(flash) > 0.9;
       }
+      this.lit = lit;
+      // un leurre plus proche que toi l'attire
+      const lureTo = this.lure ? this.lure.clone().sub(this.pos).setY(0) : null;
+      const chaseLure = !!lureTo && lureTo.length() < dist && lureTo.length() > 0.4;
       if (lit) {
         this.exposure += dt;
         this.pos.addScaledVector(to.normalize(), -2.4 * dt);
@@ -171,7 +204,14 @@ export class Ghost {
         }
       } else {
         this.exposure = Math.max(0, this.exposure - dt * 0.5);
-        if (this.hunting && dist > 0.01) this.pos.addScaledVector(to.normalize(), speed * dt * (0.6 + 0.4 * this.vis));
+        let k = this.kind === "drifter" ? 0.85 : 1;
+        if (this.kind === "shy" && look) {
+          // timide : se fige quand tu le regardes, fonce quand tu lui tournes le dos
+          const seen = this.pos.clone().sub(eye).setY(0).normalize().dot(new THREE.Vector3(look.x, 0, look.z).normalize()) > 0.55;
+          k = seen ? 0.05 : 1.3;
+        }
+        if (chaseLure) this.pos.addScaledVector(lureTo!.normalize(), speed * dt * 0.9);
+        else if (this.hunting && dist > 0.01) this.pos.addScaledVector(to.normalize(), speed * k * dt * (0.6 + 0.4 * this.vis));
         else {
           // dérive lente autour de sa maison
           this.pos.x += Math.sin(time * 0.4 + this.phase) * dt * 0.6;

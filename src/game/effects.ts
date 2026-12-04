@@ -9,6 +9,7 @@ import { Burst, FireJet, Portal, Spikes } from "./traps";
 import { Robot } from "./robots";
 import { tileCenter, toTile } from "./world";
 import { C, TILE } from "./level";
+import { D } from "./difficulty";
 
 export const EFFECT_INFO: Record<DoorEffect, { label: string; good: boolean | null }> = {
   flashlight: { label: "Lampe torche", good: true },
@@ -80,19 +81,28 @@ export function applyDoorEffect(g: Engine, door: Door, effect: DoorEffect) {
       g.card("⌛", "−20 SECONDES", "Le temps file plus vite…", "bad");
       break;
     case "spikes": {
+      // piège télégraphié : le cercle clignote, on a le temps de s'écarter
       const at = g.pos.clone().lerp(door.center, 0.3);
-      g.add(new Spikes(at, 1.1, g.scene));
-      a?.spikes();
-      g.shake = 0.4;
-      g.card("⚠️", "PIÈGE À PICS !", "Des pics jaillissent du sol — recule vite", "bad");
+      const warn = D.id === "easy" ? 0.9 : D.id === "medium" ? 0.75 : 0.65;
+      const sp = new Spikes(at, 1.1, g.scene, warn);
+      sp.onErupt = () => {
+        a?.spikes();
+        g.shake = 0.4;
+      };
+      g.add(sp);
+      a?.warnBeep(1700);
+      g.card("⚠️", "PIÈGE À PICS !", "Le sol clignote — écarte-toi du cercle !", "bad");
       break;
     }
     case "fire": {
+      // étincelles + sifflement d'abord, puis les flammes : on a le temps de sortir du couloir
       const dir = door.n.clone().multiplyScalar(side);
-      g.add(new FireJet(door.center.clone(), dir, g.scene));
-      g.world.addTempLight(door.center.clone().setY(1.3), 0xff7a1a, 8, 3.2, 1);
-      a?.fireWhoosh();
-      g.card("🔥", "JET DE FLAMMES !", "Sors du couloir de la porte !", "bad");
+      const warm = D.id === "easy" ? 0.8 : 0.6;
+      g.add(new FireJet(door.center.clone(), dir, g.scene, 2.6, warm));
+      g.world.addTempLight(door.center.clone().setY(1.3), 0xff7a1a, 8, 3.2 + warm, 1);
+      a?.hiss();
+      setTimeout(() => a?.fireWhoosh(), warm * 1000);
+      g.card("🔥", "JET DE FLAMMES !", "Ça siffle… sors du couloir de la porte !", "bad");
       break;
     }
     case "monster": {

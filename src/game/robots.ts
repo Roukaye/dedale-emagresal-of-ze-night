@@ -31,12 +31,36 @@ export class Robot {
   private gunArm = new THREE.Group();
   private beam: THREE.Mesh;
   private wanderT = 0;
+  /** paralysé (IEM / flash UV) : ne bouge plus, ne tire plus */
+  stunT = 0;
+  /** dernier endroit où il t'a vu : il y va, cherche, puis abandonne (casser la ligne de vue = s'échapper) */
+  private lastSeen: THREE.Vector3 | null = null;
+  private searchT = 0;
+  /** bruit entendu (leurre, alarme) */
+  lure: THREE.Vector3 | null = null;
+  lureT = 0;
+  /** charge du tir (avertissement visuel + sonore) */
+  charging = false;
+  justCharged = false;
+  counted = false;
+  private rng: () => number;
 
-  constructor(x: number, y: number, scene: THREE.Scene, public color = 0xff2a4a) {
+  constructor(x: number, y: number, scene: THREE.Scene, public color = 0xff2a4a, opts: { rng?: () => number; golden?: boolean } = {}) {
+    this.rng = opts.rng ?? Math.random;
+    this.golden = !!opts.golden;
+    if (this.golden) {
+      color = this.color = 0xffc83d;
+      this.hp = 3;
+    }
     this.pos = tileCenter(x, y);
     this.visor = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: color, emissiveIntensity: 3, toneMapped: false });
     this.glow = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: color, emissiveIntensity: 2 });
     const shell = shellMat.clone();
+    if (this.golden) {
+      shell.color.set(0xffd36a);
+      shell.metalness = 0.95;
+      shell.roughness = 0.18;
+    }
     this.shell = shell;
 
     // torse arrondi + plastron néon
@@ -92,9 +116,26 @@ export class Robot {
     scene.add(this.group);
   }
   private shell: THREE.MeshStandardMaterial;
+  /** rencontre rare : robot doré — ne tire pas, s'enfuit, vaut gros */
+  golden: boolean;
 
   get ready() {
     return this.spawnT > 1.2;
+  }
+
+  stun(t: number) {
+    if (this.dead) return;
+    this.stunT = Math.max(this.stunT, t);
+    this.charging = false;
+    this.fireCd = Math.max(this.fireCd, 0.9);
+  }
+
+  /** Entend un bruit (leurre, alarme) : va voir s'il ne te voit pas. */
+  hear(at: THREE.Vector3, dur: number) {
+    if (this.dead) return;
+    this.lure = at.clone().setY(0);
+    this.lureT = dur;
+    this.repath = 0;
   }
 
   hit() {
@@ -124,6 +165,22 @@ export class Robot {
     }
     if (!this.ready) return null;
 
+    this.phase += dt;
+    this.hitFlash = Math.max(0, this.hitFlash - dt);
+    this.shell.emissive.setRGB(this.hitFlash * 4, this.hitFlash * 4, this.hitFlash * 4);
+    // paralysé : il s'affaisse, sa visière grésille, il ne fait rien d'autre
+    if (this.stunT > 0) {
+      this.stunT -= dt;
+      this.charging = false;
+      this.group.position.set(this.pos.x, 0, this.pos.z);
+      this.body.position.y = 0.95 + Math.sin(this.phase * 30) * 0.015;
+      this.body.rotation.x = 0.35;
+      this.visor.emissiveIntensity = Math.random() < 0.15 ? 3 : 0.15;
+      this.glow.emissiveIntensity = 0.3;
+      this.lastSeen = null;
+      return null;
+    }
+
     const flat = new THREE.Vector3(player.x, 0, player.z);
     const to = flat.clone().sub(this.pos);
     const dist = to.length();
@@ -133,10 +190,23 @@ export class Robot {
       const w = world.rayWall(this.pos.x, this.pos.z, to.x / dist, to.z / dist, dist);
       sees = !w || w.dist > dist - 0.3;
     }
-    if (sees) this.alert = true;
-    else if (dist > 20) this.alert = false;
+    this.lureT = Math.max(0, this.lureT - dt);
+    if (this.lureT <= 0) this.lure = null;
+    if (sees) {
+      if (!this.alert) this.repath = 0;
+      this.alert = true;
+      this.lastSeen = flat.clone();
+      this.searchT = 4.5;
+    } else if (this.alert) {
+      // il ne te voit plus : il fouille ta dernière position connue puis abandonne
+      if (!this.path.length) this.searchT -= dt;
+      if (this.searchT <= 0 || dist > 22) {
+        this.alert = false;
+        this.lastSeen = null;
+      }
+    }
 
-    // déplacement : approche jusqu'à ~5 m s'il voit le joueur, sinon suit le chemin BFS / patrouille
+    // déplacement : approche jusqu'à ~6 m s'il te voit, sinon dernière position connue / bruit / patrouille
     this.repath -= dt;
     if (this.repath <= 0) {
       this.repath = 0.6;
@@ -148,26 +218,50 @@ export class Robot {
       );
       const mx = toTile(this.pos.x);
       const my = toTile(this.pos.z);
-      if (this.alert) {
-        this.path = (bfs(grid, mx, my, toTile(player.x), toTile(player.z)) ?? []).slice(1);
-        if (this.path.length > 16) this.path = [];
-      } else if (!this.path.length && (this.wanderT -= 0.6) <= 0) {
+      const go = (p: THREE.Vector3, max: number) => {
+        const r = (bfs(grid, mx, my, toTile(p.x), toTile(p.z)) ?? []).slice(1);
+        this.path = r.length > max ? [] : r;
+      };
+      if (this.golden && this.alert) {
+        // robot doré : s'enfuit vers la case la plus éloignée parmi quelques tirages
+        if (!this.path.length || sees) {
+          let best: { x: number; y: number } | null = null;
+          let bd = 0;
+          for (let i = 0; i < 18; i++) {
+            const x = 1 + Math.floor(this.rng() * (grid.length - 2));
+            const y = 1 + Math.floor(this.rng() * (grid.length - 2));
+            if (grid[y][x] !== C.FLOOR) continue;
+            const d = Math.hypot(tileCenter(x, y).x - player.x, tileCenter(x, y).z - player.z);
+            if (d > bd) {
+              bd = d;
+              best = { x, y };
+            }
+          }
+          if (best) {
+            const r = (bfs(grid, mx, my, best.x, best.y) ?? []).slice(1);
+            this.path = r.slice(0, 30);
+          }
+        }
+      } else if (sees) go(flat, 16);
+      else if (this.lure) go(this.lure, 24);
+      else if (this.lastSeen) go(this.lastSeen, 20);
+      else if (!this.path.length && (this.wanderT -= 0.6) <= 0) {
         this.wanderT = 2;
         const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]]
           .map(([dx, dy]) => ({ x: mx + dx * 2, y: my + dy * 2 }))
           .filter((o) => grid[o.y]?.[o.x] === C.FLOOR);
-        const t = opts[Math.floor(Math.random() * opts.length)];
+        const t = opts[Math.floor(this.rng() * opts.length)];
         if (t) this.path = (bfs(grid, mx, my, t.x, t.y) ?? []).slice(1);
       }
     }
-    const keep = sees && dist < CFG.ROBOT_RANGE;
+    const keep = !this.golden && sees && dist < CFG.ROBOT_RANGE;
     let speed = 0;
     if (this.path.length && !keep) {
       const target = tileCenter(this.path[0].x, this.path[0].y);
       if (target.distanceTo(this.pos) < 0.25) this.path.shift();
       else {
         const dir = target.sub(this.pos).normalize();
-        speed = this.alert ? D.robotSpeed : D.robotSpeed * 0.45;
+        speed = this.golden && this.alert ? D.robotSpeed * 1.2 : this.alert || this.lure ? D.robotSpeed : D.robotSpeed * 0.45;
         this.pos.addScaledVector(dir, speed * dt);
       }
     }
@@ -178,20 +272,25 @@ export class Robot {
     this.group.rotation.y += dy * Math.min(1, dt * 5);
 
     // flottement doux + inclinaison dans la marche
-    this.phase += dt;
     this.group.position.set(this.pos.x, 0, this.pos.z);
     this.body.position.y = 1.25 + Math.sin(this.phase * 2.2) * 0.06;
     this.body.rotation.x = speed * 0.05;
     this.head.rotation.y = sees ? 0 : Math.sin(time * 0.8 + this.phase) * 0.6; // il "scanne" quand il patrouille
-    this.hitFlash = Math.max(0, this.hitFlash - dt);
-    this.shell.emissive.setRGB(this.hitFlash * 4, this.hitFlash * 4, this.hitFlash * 4);
     this.visor.emissiveIntensity = this.alert ? 3 + Math.sin(time * 12) * 1 : 2;
     this.gunArm.rotation.x = sees ? -Math.atan2(1.25 + 0.1 - 1.4, dist) : 0.4;
 
-    // tir
+    // tir : 0,45 s de charge bien visible (canon qui s'illumine + son qui monte) → on a le temps d'esquiver
+    if (this.golden) return null;
     this.fireCd -= dt;
-    if (sees && dist < CFG.ROBOT_RANGE + 3 && this.fireCd <= 0) {
-      this.fireCd = D.robotFireRate * (0.8 + Math.random() * 0.4);
+    const canFire = sees && dist < CFG.ROBOT_RANGE + 3;
+    const wasCharging = this.charging;
+    this.charging = canFire && this.fireCd <= 0.45;
+    this.justCharged = this.charging && !wasCharging;
+    this.glow.emissiveIntensity = this.charging ? 2 + (1 - Math.max(0, this.fireCd) / 0.45) * 8 : 2;
+    if (!canFire && this.fireCd < 0.45) this.fireCd = 0.45;
+    if (canFire && this.fireCd <= 0) {
+      this.charging = false;
+      this.fireCd = D.robotFireRate * (0.8 + this.rng() * 0.4);
       const from = new THREE.Vector3(0.34, 1.35, 0.45).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.group.rotation.y).add(this.pos);
       const aim = new THREE.Vector3(player.x, 1.35, player.z);
       // légère imprécision → on peut esquiver en bougeant
@@ -243,7 +342,7 @@ export class Bolt implements Transient {
     const dx = this.pos.x - ctx.player.x;
     const dz = this.pos.z - ctx.player.z;
     if (dx * dx + dz * dz < 0.42 * 0.42 && this.pos.y > 0.3 && this.pos.y < 2) {
-      ctx.damage(D.robotDmg, "Touché par un laser !");
+      ctx.damage(D.robotDmg, "Touché par un laser !", "robot");
       this.done = true;
       return;
     }

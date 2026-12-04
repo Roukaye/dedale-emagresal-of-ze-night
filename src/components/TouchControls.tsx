@@ -5,7 +5,9 @@
 // - boutons : ✋ action (ouvrir / tirer, maintenir = rafale), 🔦 lampe, 🗺️ carte
 import { useEffect, useRef, useState } from "react";
 import type { Engine, HudState } from "@/game/engine";
+import { ITEM_INFO } from "@/game/items";
 
+const USABLE = ["emp", "uv", "decoy", "kit"] as const;
 const R = 58; // rayon du joystick (px)
 
 const capture = (e: React.PointerEvent) => {
@@ -125,7 +127,23 @@ export default function TouchControls({ engine, hud }: { engine: React.RefObject
         <button className="tbtn small" {...btn(() => engine.current?.toggleMap())}>
           🗺️
         </button>
+        {hud?.nearItem && (
+          <button className={`tbtn grab ${hud.nearItem.full ? "full" : ""}`} {...btn(() => engine.current?.pickup())}>
+            <span>{hud.nearItem.icon}</span>
+            <small>RAMASSER</small>
+          </button>
+        )}
       </div>
+      {hud && USABLE.some((k) => hud.inv[k] > 0) && (
+        <div className="titems">
+          {USABLE.filter((k) => hud.inv[k] > 0).map((k) => (
+            <button key={k} className="titem" {...btn(() => engine.current?.useItem(k))} aria-label={ITEM_INFO[k].label}>
+              <span>{ITEM_INFO[k].icon}</span>
+              <b>{hud.inv[k]}</b>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

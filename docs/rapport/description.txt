@@ -2,8 +2,12 @@ DÉDALE — emagresal of ze night
 Défi Laser Game Evolution · Nuit de l'Info 2026
 https://dedale-emagresal-of-ze-night.vercel.app
 
-En une phrase :
-Un labyrinthe 3D de laser game à la première personne, entre horreur cinématique et néons, où chaque porte cache un secret et où chaque seconde compte.
+Accroche :
+Un labyrinthe 3D de laser game à la première personne, où chaque porte peut te sauver ou te perdre.
 
 Description :
-DÉDALE plonge le joueur dans un labyrinthe nocturne en 3D, vu à travers ses propres yeux, lampe torche et pistolet laser en main. Chaque porte déclenche un effet caché qui change avec le temps (bonus, piège, objet, téléportation, gravité inversée…), et certaines séquences de portes débloquent des effets secrets. Il faut échapper aux robots qui tirent au laser, détruire les murs fissurés pour trouver des raccourcis et atteindre la sortie avant la fin du chrono. Trois niveaux (Facile, Moyen, Difficile) offrent chacun leur propre labyrinthe, leur ambiance et leur multiplicateur de score, jusqu'aux fantômes et à l'obscurité presque totale du mode Difficile. Les comptes par pseudo et les classements en ligne (Top 7 par niveau + classement global) sont enregistrés dans une base de données. Jouable sur ordinateur, le jeu donne sa pleine mesure sur téléphone grâce à ses commandes tactiles, sans rien installer.
+Lampe torche et pistolet laser en main, tu dois trouver la sortie d'un labyrinthe plongé dans la nuit avant la fin du chrono. Chaque porte cache un effet qui change avec le temps : bonus, piège, téléportation, gravité inversée, temps gagné ou perdu. Certaines séquences de portes débloquent des effets secrets, les murs fissurés s'abattent au laser pour ouvrir des raccourcis, et des robots te traquent en tirant à vue.
+
+Trois niveaux, Facile, Moyen et Difficile, ont chacun leur propre labyrinthe, leur ambiance et leur multiplicateur de score. Le mode Difficile ajoute des fantômes et une obscurité presque totale. Les comptes par pseudo et les classements en ligne (Top 7 par niveau et classement global) sont enregistrés en base de données.
+
+Le jeu se lance dans le navigateur, sans installation. Il se joue à la souris et au clavier ou en mode tactile, et donne le meilleur de lui-même sur téléphone. Graphismes, sons et musiques sont générés par le code et libres de droits.

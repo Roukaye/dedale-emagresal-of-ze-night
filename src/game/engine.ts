@@ -1,7 +1,7 @@
 // 🎮 Moteur principal : boucle, entrées, joueur, collisions, portes, tir, robots, état HUD.
 // TypeScript pur (aucun React) — chargé côté client uniquement.
 import * as THREE from "three";
-import { buildLevel, C, DoorEffect, Level, TILE, WALL_H, key } from "./level";
+import { buildLevel, C, DoorEffect, Level, TILE, WALL_H, key, mulberry32 } from "./level";
 import { CFG, PTS } from "./config";
 import { World, tileCenter, toTile } from "./world";
 import { Door, buildDoors } from "./doors";
@@ -10,10 +10,14 @@ import { FX } from "./fx";
 import { Audio } from "./audio";
 import { drawMinimap } from "./minimap";
 import { Bolt, Robot } from "./robots";
-import { Beam, Burst, FireJet, Transient } from "./traps";
+import { Beam, Burst, DamageSource, FireJet, Shockwave, Transient } from "./traps";
 import { EFFECT_INFO, OpenRecord, activeEffect, applyDoorEffect, checkCombos } from "./effects";
 import { D, Difficulty, PadEffect, setDifficulty } from "./difficulty";
 import { Ghost, Pad } from "./hazards";
+import { EventKind, ItemKind, RunPlan, buildRun, newRunSeed } from "./run";
+import { Decoy, INV_KINDS, ITEM_INFO, InvKind, Pickup } from "./items";
+import { FloorTrap, TrapEnv } from "./floortraps";
+import { DoorLock } from "./doorlocks";
 
 export type MsgKind = "info" | "good" | "bad" | "combo";
 export interface HudMsg {
@@ -56,6 +60,14 @@ export interface HudState {
   ghostsNear: number;
   nearDoor: boolean;
   difficulty: Difficulty;
+  /** inventaire (charges) */
+  inv: Record<InvKind, number>;
+  /** objet à portée de ramassage */
+  nearItem: { kind: ItemKind; icon: string; label: string; full: boolean } | null;
+  /** code de la partie (graine) */
+  runCode: string;
+  /** lampe vide : en recharge jusqu'à 25 % */
+  flashLocked: boolean;
 }
 export interface EndStats {
   win: boolean;
@@ -80,6 +92,8 @@ export interface EngineOpts {
   onPause: (p: boolean) => void;
   difficulty: Difficulty;
   touch: boolean;
+  /** graine de partie (optionnelle : tirée au hasard sinon) — même graine = même configuration */
+  seed?: number;
 }
 
 export type PointCat = "Portes" | "Bonus" | "Dalles" | "Murs détruits" | "Robots" | "Fantômes" | "Séquences secrètes" | "Pénalités";
@@ -137,6 +151,22 @@ export class Engine {
   transients: Transient[] = [];
   explored = new Set<string>();
 
+  // variante de partie (graine) : objets, pièges intelligents, serrures, événements
+  seed: number;
+  run: RunPlan;
+  items: Pickup[] = [];
+  traps: FloorTrap[] = [];
+  locks = new Map<Door, DoorLock>();
+  decoys: Decoy[] = [];
+  inv: Record<InvKind, number> = { emp: 0, uv: 0, decoy: 0, kit: 0, key: 0 };
+  private nearItem: Pickup | null = null;
+  private nearItemAt = -10;
+  private itemCd = 0;
+  private flashLock = false;
+  private events: { t: number; kind: EventKind; warned: boolean; done: boolean }[] = [];
+  private liveRnd: () => number;
+  private exploreKey = "";
+
   /** commandes tactiles : joystick (x = pas de côté, y = avancer), course si poussé à fond */
   touchMove = { x: 0, y: 0, run: false };
   private fireHeld = false;
@@ -190,15 +220,29 @@ export class Engine {
     this.scene.add(this.camera);
 
     this.level = buildLevel();
+    // graine de partie : même labyrinthe, mais objets / pièges / serrures / événements différents
+    this.seed = opts.seed ?? newRunSeed();
+    this.run = buildRun(this.level, this.seed);
+    this.liveRnd = mulberry32(this.run.liveSeed);
+    this.events = this.run.events.map((e) => ({ ...e, warned: false, done: false }));
     this.world = new World(this.level, this.scene);
     this.doors = buildDoors(this.level.doors, this.scene, this.world);
     this.doors.forEach((d) => this.doorMap.set(key(d.spec.x, d.spec.y), d));
     this.proxies = this.doors.map((d) => d.proxy);
-    // robots de patrouille (couleurs différentes = équipes de laser game)
-    this.level.monsterSpawns.forEach((s, i) => this.robots.push(new Robot(s.x, s.y, this.scene, i % 2 ? 0x2ad4ff : 0xff2a4a)));
+    this.doors.forEach((d, i) => {
+      const k = this.run.locks.get(d.spec.id);
+      if (k) this.locks.set(d, new DoorLock(d, k, this.scene, (i * 0.37) % 1.7));
+    });
+    // robots de patrouille (couleurs différentes = équipes de laser game) ; patrouilles tirées par la graine
+    this.level.monsterSpawns.forEach((s, i) =>
+      this.robots.push(new Robot(s.x, s.y, this.scene, i % 2 ? 0x2ad4ff : 0xff2a4a, { rng: mulberry32(this.run.robotSeeds[i % this.run.robotSeeds.length]) })),
+    );
+    if (this.run.golden) this.robots.push(new Robot(this.run.golden.x, this.run.golden.y, this.scene, 0xffc83d, { golden: true, rng: mulberry32(this.run.liveSeed ^ 77) }));
     this.level.pads.forEach((p) => this.pads.push(new Pad(p.x, p.y, p.effect, this.scene)));
-    // les fantômes arrivent un par un (le temps de trouver la lampe torche)
-    this.level.ghostSpawns.forEach((s, i) => this.ghosts.push(new Ghost(s.x, s.y, 35 + i * 22, this.scene)));
+    // les fantômes arrivent un par un (le temps de trouver la lampe torche) ; caractère tiré par la graine
+    this.level.ghostSpawns.forEach((s, i) => this.ghosts.push(new Ghost(s.x, s.y, 35 + i * 22, this.scene, this.run.ghostKinds[i])));
+    this.run.items.forEach((it) => this.items.push(new Pickup(it.x, it.y, it.kind, this.scene)));
+    this.run.traps.forEach((t) => this.traps.push(new FloorTrap(t, this.scene)));
 
     // Lampe torche : SpotLight avec ombres, accrochée à la caméra
     this.flash = new THREE.SpotLight(0xfff0d8, 0, 26, 0.45, 0.55, 1.7);
@@ -237,7 +281,7 @@ export class Engine {
     this.clock.getDelta();
     this.lock();
     const how = this.opts.touch ? "Bouton ✋ près d'une porte pour l'ouvrir" : "Ouvre les portes (clic ou E)";
-    this.card(D.icon, `NIVEAU ${D.label.toUpperCase()}`, `${how} · trouve la ★ SORTIE sur la carte`, "info");
+    this.card(D.icon, `NIVEAU ${D.label.toUpperCase()} · PARTIE #${this.run.code}`, `${how} · trouve la ★ SORTIE (en bas à droite)`, "info");
   }
 
   /** Pause manuelle (bouton ⏸ sur mobile). */
@@ -279,6 +323,146 @@ export class Engine {
   }
   toggleMap() {
     this.mapBig = !this.mapBig;
+  }
+
+  // ───── objets ─────
+  /** Ramasser l'objet à portée (F / bouton RAMASSER). N'ouvre jamais de porte. */
+  pickup() {
+    if (!this.started || this.paused || this.ended) return false;
+    const it = this.nearItem;
+    if (!it || it.taken) return false;
+    const info = ITEM_INFO[it.kind];
+    if (it.kind === "shield") {
+      if (this.shield >= CFG.SHIELD_HITS) {
+        this.msg(`🛡️ Bouclier déjà plein (${CFG.SHIELD_HITS}/${CFG.SHIELD_HITS})`, "info");
+        return false;
+      }
+      this.shield++;
+    } else {
+      if (this.inv[it.kind] >= info.max) {
+        this.msg(`${info.icon} ${info.label} : inventaire plein (${info.max}/${info.max})`, "info");
+        return false;
+      }
+      this.inv[it.kind]++;
+    }
+    it.take();
+    this.nearItem = null;
+    this.addPoints(10, "Bonus");
+    this.audio?.pickup();
+    this.add(new Burst(it.pos.clone().setY(1), this.scene, { count: 40, color: info.color, speed: 2.2, size: 0.06, life: 0.8, gravity: -1, additive: true }));
+    const slot = INV_KINDS.indexOf(it.kind as InvKind) + 1;
+    const use = it.kind === "shield" || it.kind === "key" ? "" : this.opts.touch ? " · touche son icône pour l'utiliser" : ` · touche ${slot} pour l'utiliser`;
+    this.card(info.icon, info.label.toUpperCase(), `${info.desc}${use}`, "good");
+    return true;
+  }
+
+  /** Utiliser un objet de l'inventaire (touches 1-4 ou icônes tactiles). */
+  useItem(kind: InvKind) {
+    if (!this.started || this.paused || this.ended || kind === "key") return;
+    const info = ITEM_INFO[kind];
+    if (this.inv[kind] <= 0) {
+      this.msg(`${info.icon} ${info.label} : 0 — cherche les objets lumineux ◆`, "info");
+      return;
+    }
+    if (this.itemCd > 0) return;
+    const eyePos = this.camera.getWorldPosition(new THREE.Vector3());
+    const look = this.camera.getWorldDirection(new THREE.Vector3());
+    let used = true;
+    switch (kind) {
+      case "emp": {
+        // IEM : paralyse les robots dans un rayon de 9 m (traverse les murs) et grille leurs tirs en vol
+        if (!this.robots.some((r) => !r.dead && r.ready && r.pos.distanceTo(this.pos) < 9)) {
+          this.msg("📡 Aucun robot à moins de 9 m — IEM conservée", "info");
+          used = false;
+          break;
+        }
+        let n = 0;
+        for (const r of this.robots)
+          if (!r.dead && r.ready && r.pos.distanceTo(this.pos) < 9) {
+            r.stun(5);
+            n++;
+            this.add(new Burst(r.pos.clone().setY(1.3), this.scene, { count: 30, color: 0x3dfcff, speed: 3, size: 0.05, life: 0.7, gravity: 4, additive: true }));
+          }
+        for (const t of this.transients) if (t instanceof Bolt && t.pos.distanceTo(this.pos) < 9) t.done = true;
+        this.add(new Shockwave(this.pos.clone().setY(1.2), this.scene, 9, 0x3dfcff, 0.7));
+        this.fx.u.flash.value = 0.25;
+        this.audio?.emp();
+        this.msg(`📡 IEM : ${n} robot${n > 1 ? "s" : ""} paralysé${n > 1 ? "s" : ""} 5 s`, "good");
+        break;
+      }
+      case "uv": {
+        // flash UV : cône devant toi (11 m) + tout ce qui te colle (3,5 m)
+        let g = 0;
+        for (const gh of this.ghosts) {
+          if (!gh.present) continue;
+          const to = gh.pos.clone().setY(1.2).sub(eyePos);
+          const d = to.length();
+          if ((d < 11 && to.normalize().dot(look) > 0.75) || d < 3.5) {
+            if (gh.banish()) {
+              g++;
+              this.addPoints(PTS.kill * 0.6, "Fantômes");
+              this.add(new Burst(gh.pos.clone().setY(1.2), this.scene, { count: 70, color: 0xd0a8ff, speed: 2.5, size: 0.08, life: 1.2, gravity: -1.5, additive: true }));
+            }
+          }
+        }
+        let r = 0;
+        for (const ro of this.robots) {
+          if (ro.dead || !ro.ready) continue;
+          const to = ro.pos.clone().setY(eyePos.y).sub(eyePos);
+          const d = to.length();
+          if (d < 10 && to.normalize().dot(look) > 0.8 && this.los(this.pos, ro.pos)) {
+            ro.stun(1.8);
+            r++;
+          }
+        }
+        this.world.addTempLight(eyePos.clone().addScaledVector(look, 1.5), 0xb06bff, 40, 0.35, 0);
+        this.add(new Shockwave(eyePos.clone().addScaledVector(look, 2), this.scene, 3, 0xb06bff, 0.4));
+        this.fx.u.flash.value = 0.55;
+        this.audio?.uvFlash();
+        this.msg(g || r ? `✨ Flash UV : ${g ? `${g} fantôme${g > 1 ? "s" : ""} banni${g > 1 ? "s" : ""}` : ""}${g && r ? " · " : ""}${r ? `${r} robot${r > 1 ? "s" : ""} aveuglé${r > 1 ? "s" : ""}` : ""}` : "✨ Flash UV dans le vide…", g || r ? "good" : "info");
+        break;
+      }
+      case "decoy": {
+        // lancé devant toi, s'arrête contre un mur
+        const fx = -Math.sin(this.yaw);
+        const fz = -Math.cos(this.yaw);
+        const w = this.world.rayWall(this.pos.x, this.pos.z, fx, fz, 7);
+        const dist = Math.max(0.6, Math.min(6, (w ? w.dist : 7) - 0.5));
+        const at = new THREE.Vector3(this.pos.x + fx * dist, 0, this.pos.z + fz * dist);
+        const d = new Decoy(at, this.scene, 8);
+        this.decoys.push(d);
+        this.add(d);
+        this.audio?.decoyBeep(1);
+        this.msg("🔔 Leurre lancé : robots et fantômes vont l'écouter 8 s", "good");
+        break;
+      }
+      case "kit": {
+        let best: FloorTrap | null = null;
+        let bd = 3;
+        for (const t of this.traps) {
+          const d = Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
+          if (t.armed && d < bd && this.los(this.pos, t.pos)) {
+            bd = d;
+            best = t;
+          }
+        }
+        if (!best) {
+          this.msg("🧰 Aucun piège à moins de 3 m", "info");
+          used = false;
+          break;
+        }
+        best.disarm();
+        this.addPoints(20, "Bonus");
+        this.audio?.lockOk();
+        this.add(new Burst(best.pos.clone().setY(0.6), this.scene, { count: 50, color: 0x3dff7a, speed: 2.5, size: 0.05, life: 0.9, gravity: 3, additive: true }));
+        this.msg("🧰 Piège désamorcé ! +20", "good");
+        break;
+      }
+    }
+    if (used) {
+      this.inv[kind]--;
+      this.itemCd = 0.4;
+    }
   }
   /** Change le mode de commande en pleine partie (ordinateur : souris capturée ↔ commandes tactiles). */
   setTouchMode(t: boolean) {
@@ -333,6 +517,11 @@ export class Engine {
   dispose() {
     cancelAnimationFrame(this.raf);
     this.disposers.forEach((f) => f());
+    this.items.forEach((i) => i.dispose());
+    this.traps.forEach((t) => t.dispose());
+    this.locks.forEach((l) => l.dispose());
+    this.transients.forEach((t) => t.dispose(this.scene));
+    this.transients = [];
     if (document.pointerLockElement) document.exitPointerLock();
     this.audio?.stopAmbience();
     this.fx.composer.dispose();
@@ -389,8 +578,23 @@ export class Engine {
     this.slide = { from: this.pos.clone(), to: to.clone(), t: 0, dur };
   }
 
-  damage(n: number, why: string) {
-    if (this.ended) return;
+  /** Ligne de vue au sol entre deux points (murs pleins et fissurés). */
+  los(a: THREE.Vector3, b: THREE.Vector3) {
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.05) return true;
+    const w = this.world.rayWall(a.x, a.z, dx / d, dz / d, d);
+    return !w || w.dist > d - 0.3;
+  }
+
+  /**
+   * Perte de vie. RÈGLE : seuls les robots, les fantômes et les pièges peuvent blesser
+   * (jamais l'obscurité, une porte ratée, un mur, le chrono…) — imposé par le type `DamageSource`.
+   */
+  damage(n: number, why: string, src: DamageSource) {
+    if (this.ended || n <= 0) return;
+    if (src !== "robot" && src !== "ghost" && src !== "trap") return;
     if (this.shield > 0) {
       this.shield--;
       this.audio?.shieldHit();
@@ -426,10 +630,18 @@ export class Engine {
       if (this.paused) return;
       this.keys.add(e.code);
       const k = e.key.toLowerCase();
-      if (e.code === "KeyF") this.toggleFlash();
+      // F : ramasser si un objet est à portée (ou vient de l'être), sinon lampe · L : toujours la lampe
+      if (e.code === "KeyF") {
+        if (this.nearItem) this.pickup();
+        else if (this.elapsed - this.nearItemAt > 0.5) this.toggleFlash();
+      }
+      if (e.code === "KeyL") this.toggleFlash();
       if (e.code === "Semicolon" || k === "m") this.mapBig = !this.mapBig;
       if (e.code === "KeyH") this.helpOpen = !this.helpOpen;
       if (e.code === "KeyE" || e.code === "Space") this.useDoor();
+      const slot = ["Digit1", "Digit2", "Digit3", "Digit4"].indexOf(e.code);
+      const nslot = ["Numpad1", "Numpad2", "Numpad3", "Numpad4"].indexOf(e.code);
+      if (slot >= 0 || nslot >= 0) this.useItem(INV_KINDS[Math.max(slot, nslot)]);
     });
     on("keyup", (e) => this.keys.delete(e.code));
     on("mousemove", (e) => {
@@ -481,6 +693,10 @@ export class Engine {
       this.msg("Tu n'as pas encore de lampe torche…", "info");
       return;
     }
+    if (!this.flashOn && this.flashLock) {
+      this.msg(`🔋 Lampe en recharge… ${Math.floor(this.battery)} % (prête à 25 %)`, "info");
+      return;
+    }
     this.flashOn = !this.flashOn;
     this.audio?.click();
   }
@@ -489,9 +705,51 @@ export class Engine {
   private useDoor() {
     const d = this.hoverDoor ?? this.nearestDoor();
     if (!d) return;
+    const lock = this.locks.get(d);
+    if (lock && !lock.unlocked) {
+      const r = lock.tryOpen(this.inv.key > 0);
+      if (r === "needKey") {
+        this.audio?.lockFail();
+        this.msg("🔒 Verrouillée : il faut une carte d'accès 🗝️", "info");
+        return;
+      }
+      if (r === "jammed") return;
+      if (r === "progress") {
+        this.audio?.lockOk();
+        this.msg(`🔓 ${lock.progress}/3…`, "good");
+        return;
+      }
+      if (r === "fail") {
+        // un raté ne coûte jamais de vie : quelques secondes (+ alarme en Difficile)
+        const s = lock.kind === "rhythm" ? 2 : 3;
+        this.timeLeft -= s;
+        this.audio?.lockFail();
+        this.fx.u.flash.value = 0.1;
+        if (D.id === "hard") {
+          this.alarm(d.center, 14);
+          this.msg(`🔒 Raté ! −${s} s · l'alarme attire les robots`, "bad");
+        } else this.msg(`🔒 Raté ! −${s} s · attends le voyant VERT`, "bad");
+        return;
+      }
+      // ouverte !
+      if (lock.kind === "key") {
+        this.inv.key--;
+        this.addPoints(40, "Portes");
+        this.card("🗝️", "PORTE DÉVERROUILLÉE", "Une récompense t'attend derrière (+40)", "good");
+      } else {
+        this.addPoints(lock.kind === "rhythm" ? 30 : 20, "Portes");
+        this.msg(`🔓 Déverrouillée ! +${lock.kind === "rhythm" ? 30 : 20}`, "good");
+      }
+      this.audio?.lockOk();
+    }
     if (Math.abs(d.theta) > 1.0) d.omega = -Math.sign(d.theta) * CFG.DOOR_OPEN_SPEED;
     else d.omega = d.pushSign(this.pos) * CFG.DOOR_OPEN_SPEED;
     this.reach = 1;
+  }
+
+  /** Alarme : les robots à portée viennent voir (sans te voir pour autant). */
+  alarm(at: THREE.Vector3, radius = 22) {
+    for (const r of this.robots) if (!r.dead && r.pos.distanceTo(at) < radius) r.hear(at, 10);
   }
 
   /** Porte proche et à peu près devant le joueur. */
@@ -564,13 +822,6 @@ export class Engine {
     if (hit.kind === "robot" && hit.r) {
       hit.r.hit();
       this.add(new Burst(end, this.scene, { count: 30, color: 0xfff2a0, speed: 4, size: 0.05, life: 0.6, gravity: 6, additive: true }));
-      if (hit.r.dead) {
-        this.kills++;
-        this.addPoints(PTS.kill, "Robots");
-        this.audio?.wallBreak();
-        this.add(new Burst(end, this.scene, { count: 90, color: 0x9aa4b4, speed: 5, size: 0.08, life: 1.6, gravity: 9 }));
-        this.msg("🤖 Robot neutralisé ! +50", "good");
-      }
       return true;
     }
     if (hit.kind === "wall") {
@@ -620,7 +871,9 @@ export class Engine {
     this.timeLeft -= dt;
     for (const k of ["invertT", "invertPtsT", "flipT", "visionT", "furyT", "tripleT"] as const) this[k] = Math.max(0, this[k] - dt);
     this.gunCd -= dt;
+    this.itemCd = Math.max(0, this.itemCd - dt);
     if (this.fireHeld && this.gunCd <= 0 && this.hands.hasGun) this.shoot();
+    this.updateEvents();
     this.reach = Math.max(0, this.reach - dt * 2.5);
 
     this.updatePlayer(dt);
@@ -640,12 +893,21 @@ export class Engine {
       if (this.battery < 20 && Math.random() < 0.08) i *= Math.random() * 0.5;
       if (this.battery <= 0) {
         this.flashOn = false;
-        this.msg("Batterie vide… elle se recharge lampe éteinte", "bad");
+        this.flashLock = true;
+        this.msg("🔋 Batterie vide… recharge lampe éteinte (prête à 25 %)", "bad");
       }
       this.flash.intensity = i;
     } else {
+      if (this.flashOn && this.battery <= 0) {
+        this.flashOn = false;
+        this.flashLock = true;
+      }
       this.flash.intensity = 0;
       this.battery = Math.min(100, this.battery + CFG.BATTERY_REGEN * dt);
+      if (this.flashLock && this.battery >= 25) {
+        this.flashLock = false;
+        if (this.hands.hasFlashlight) this.msg("🔋 Lampe rechargée (25 %)", "good");
+      }
     }
 
     // téléportation différée (le temps de voir le portail)
@@ -813,6 +1075,7 @@ export class Engine {
 
   private onDoorOpened(d: Door) {
     this.doorsOpened++;
+    this.refreshExplored();
     this.addPoints(PTS.door, "Portes");
     const eff: DoorEffect = activeEffect(d, this.elapsed);
     applyDoorEffect(this, d, eff);
@@ -821,13 +1084,43 @@ export class Engine {
   }
 
   private updateEntities(dt: number) {
+    // leurres actifs : les robots qui ne te voient pas et les fantômes proches vont les écouter
+    this.decoys = this.decoys.filter((d) => !d.done);
+    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    const pan = (p: THREE.Vector3) => THREE.MathUtils.clamp(p.clone().sub(this.pos).setY(0).normalize().dot(right), -1, 1);
+    for (const d of this.decoys) {
+      if (!d.active || d.beepT > 0) continue;
+      d.beepT = 0.5;
+      const dist = d.pos.distanceTo(this.pos);
+      if (dist < 25) this.audio?.decoyBeep(Math.max(0.15, 1 - dist / 25), pan(d.pos));
+      for (const r of this.robots) if (!r.dead && !r.golden && r.pos.distanceTo(d.pos) < 18) r.hear(d.pos, 1.2);
+    }
+    for (const g of this.ghosts) {
+      let best: THREE.Vector3 | null = null;
+      for (const d of this.decoys) if (d.active && g.pos.distanceTo(d.pos) < 14) best = d.pos;
+      g.lure = best;
+    }
     for (const r of this.robots) {
       const shot = r.update(dt, this.level, this.world, this.doorMap, this.pos, this.elapsed);
+      if (r.justCharged) {
+        r.justCharged = false;
+        const dist = r.pos.distanceTo(this.pos);
+        this.audio?.charge(pan(r.pos), Math.max(0.3, 1 - dist / 16));
+      }
       if (shot) {
         this.add(new Bolt(shot.from, shot.dir, this.scene, this.world, r.color));
-        const rel = r.pos.clone().sub(this.pos);
-        const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-        this.audio?.robotShot(THREE.MathUtils.clamp(rel.normalize().dot(right), -1, 1));
+        this.audio?.robotShot(pan(r.pos));
+      }
+      if (r.dead && !r.counted) {
+        // abattu (laser, pics, flammes…)
+        r.counted = true;
+        this.kills++;
+        const pts = r.golden ? 200 : PTS.kill;
+        this.addPoints(pts, "Robots");
+        this.audio?.wallBreak();
+        this.add(new Burst(r.pos.clone().setY(1.2), this.scene, { count: 90, color: r.golden ? 0xffd36a : 0x9aa4b4, speed: 5, size: 0.08, life: 1.6, gravity: 9 }));
+        if (r.golden) this.card("🏆", "ROBOT DORÉ ABATTU !", `Rencontre rare : +${pts}`, "combo");
+        else this.msg(`🤖 Robot neutralisé ! +${pts}`, "good");
       }
     }
     // les épaves disparaissent après quelques secondes
@@ -844,22 +1137,74 @@ export class Engine {
       if (!p.used && Math.hypot(p.pos.x - this.pos.x, p.pos.z - this.pos.z) < 0.8 && this.flipT <= 0) this.onPad(p);
     }
     // fantômes
-    const flashDir = this.flash.intensity > 0 ? this.camera.getWorldDirection(new THREE.Vector3()) : null;
+    const look = this.camera.getWorldDirection(new THREE.Vector3());
+    const flashDir = this.flash.intensity > 0 ? look : null;
+    let litGhost = false;
     for (const g of this.ghosts) {
-      const ev = g.update(dt, this.elapsed, this.pos, this.camera.position, flashDir, 1.35);
+      const ev = g.update(dt, this.elapsed, this.pos, this.camera.position, flashDir, 1.35, look);
+      if (g.lit) litGhost = true;
       if (ev === "touch") {
         this.audio?.scream();
         this.fx.u.flash.value = 0.5;
-        this.damage(Math.round(14 * D.trapMul), "👻 Un fantôme t'a traversé !");
+        this.damage(Math.round(14 * D.trapMul), "👻 Un fantôme t'a traversé !", "ghost");
         this.shake = 0.5;
       } else if (ev === "banished") {
         this.addPoints(PTS.kill * 0.6, "Fantômes");
         this.audio?.ghostBanish();
+        // chasser un fantôme à la lampe coûte de l'énergie (le flash UV, lui, est instantané)
+        this.battery = Math.max(0, this.battery - 12);
         this.add(new Burst(g.pos.clone().setY(1.2), this.scene, { count: 70, color: 0xb8dcff, speed: 2.5, size: 0.08, life: 1.2, gravity: -1.5, additive: true }));
-        this.msg("👻 Fantôme chassé par ta lampe ! +30", "good");
+        this.msg("👻 Fantôme chassé par ta lampe ! +30 (−12 % batterie)", "good");
       }
     }
-    const ctx = { player: this.pos, damage: (n: number, w: string) => this.damage(n, w), time: this.elapsed };
+    // la lampe braquée sur un fantôme s'épuise plus vite
+    if (litGhost) this.battery = Math.max(0, this.battery - 4 * dt);
+
+    // objets : le plus proche à portée (1,6 m) peut être ramassé
+    let near: Pickup | null = null;
+    let nd = 1.6;
+    for (const it of this.items) {
+      if (it.taken) continue;
+      const d = Math.hypot(it.pos.x - this.pos.x, it.pos.z - this.pos.z);
+      if (d < nd) {
+        nd = d;
+        near = it;
+      }
+    }
+    this.nearItem = near;
+    if (near) this.nearItemAt = this.elapsed;
+    for (const it of this.items) if (!it.taken) it.update(this.elapsed, it === near, Math.hypot(it.pos.x - this.pos.x, it.pos.z - this.pos.z));
+
+    // pièges intelligents
+    const env: TrapEnv = {
+      player: this.pos,
+      decoys: this.decoys.filter((d) => d.active).map((d) => d.pos),
+      robots: this.robots,
+      time: this.elapsed,
+      damage: (n, w) => this.damage(n, w, "trap"),
+      alarm: (at) => {
+        this.alarm(at, 22);
+        this.msg("🚨 Fil laser franchi : alarme ! Les robots arrivent", "bad");
+      },
+      add: (t) => this.add(t),
+      sound: (k, at) => {
+        const dist = at.distanceTo(this.pos);
+        if (dist > 18) return;
+        const v = Math.max(0.25, 1 - dist / 18);
+        const p = pan(at);
+        if (k === "warn") this.audio?.warnBeep(1700, v, p);
+        else if (k === "hiss") this.audio?.hiss(v, p);
+        else if (k === "spikes") this.audio?.spikes();
+        else if (k === "fire") this.audio?.fireWhoosh();
+        else this.audio?.alarm();
+      },
+    };
+    for (const t of this.traps) t.update(dt, env);
+
+    // serrures : bip quand le voyant passe au vert (si on est tout près)
+    for (const [door, lock] of this.locks) if (lock.update(dt) && door.center.distanceTo(this.pos) < 6) this.audio?.warnBeep(2100, 0.6, pan(door.center));
+
+    const ctx = { player: this.pos, damage: (n: number, w: string, s: DamageSource) => this.damage(n, w, s), los: (a: THREE.Vector3, b: THREE.Vector3) => this.los(a, b), time: this.elapsed };
     for (const t of this.transients) t.update(dt, ctx);
     this.transients = this.transients.filter((t) => {
       if (t.done) {
@@ -885,7 +1230,7 @@ export class Engine {
         this.audio?.zap();
         this.fx.u.flash.value = 0.35;
         this.card("⚡", "DALLE ÉLECTRIQUE !", `Décharge : −${n} vie`, "bad");
-        this.damage(n, "");
+        this.damage(n, "", "trap");
         break;
       }
       case "points": {
@@ -955,10 +1300,127 @@ export class Engine {
     else this.msg("🌀 Oups… le portail t'a renvoyé EN ARRIÈRE", "bad");
   }
 
+  /**
+   * Brouillard de guerre : on découvre les cases autour de soi + les couloirs en ligne droite
+   * (jusqu'à 6 cases, arrêtés par un mur ou une porte fermée) — exactement ce qu'on voit.
+   */
   private markExplored() {
     const tx = toTile(this.pos.x);
     const ty = toTile(this.pos.z);
+    const k = key(tx, ty);
+    if (k === this.exploreKey) return;
+    this.exploreKey = k;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) this.explored.add(key(tx + dx, ty + dy));
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      for (let i = 1; i <= 6; i++) {
+        const x = tx + dx * i;
+        const y = ty + dy * i;
+        if (this.world.isSolid(x, y)) {
+          this.explored.add(key(x, y));
+          break;
+        }
+        this.explored.add(key(x, y));
+        this.explored.add(key(x + dy, y + dx));
+        this.explored.add(key(x - dy, y - dx));
+        const door = this.doorMap.get(key(x, y));
+        if (door && !door.isOpen) break;
+      }
+    }
+  }
+
+  /** Forcer la mise à jour du brouillard (porte ouverte, téléportation). */
+  private refreshExplored() {
+    this.exploreKey = "";
+    this.markExplored();
+  }
+
+  // ───────────────────────── Événements de partie ─────────────────────────
+  private updateEvents() {
+    for (const ev of this.events) {
+      if (ev.done) continue;
+      if (!ev.warned && this.elapsed >= ev.t - 3) {
+        ev.warned = true;
+        const warn: Record<EventKind, string> = {
+          blackout: "⚡ Le courant faiblit…",
+          reinforce: "📡 Signal ennemi détecté…",
+          supply: "📦 Un drone de ravitaillement approche…",
+          echo: "📻 Interférences sur la carte…",
+        };
+        this.msg(warn[ev.kind], ev.kind === "supply" || ev.kind === "echo" ? "good" : "bad");
+        if (ev.kind === "blackout") this.audio?.buzz(1);
+      }
+      if (this.elapsed < ev.t) continue;
+      ev.done = true;
+      switch (ev.kind) {
+        case "blackout":
+          this.world.blackout = Math.max(this.world.blackout, 10);
+          this.audio?.powerDown();
+          this.card("🌑", "COUPURE GÉNÉRALE", this.hands.hasFlashlight ? "10 s dans le noir — allume ta lampe" : "10 s dans le noir — avance prudemment", "bad");
+          break;
+        case "reinforce": {
+          // un robot téléporté loin de toi (jamais sur toi)
+          const cands: { x: number; y: number }[] = [];
+          const g = this.level.grid;
+          for (let y = 1; y < g.length - 1; y++)
+            for (let x = 1; x < g.length - 1; x++) {
+              if (g[y][x] !== C.FLOOR || this.doorMap.has(key(x, y))) continue;
+              const d = tileCenter(x, y).distanceTo(this.pos);
+              if (d > 15 && d < 32) cands.push({ x, y });
+            }
+          if (!cands.length) break;
+          const c = cands[Math.floor(this.liveRnd() * cands.length)];
+          this.robots.push(new Robot(c.x, c.y, this.scene, 0xff2a4a, { rng: mulberry32(this.run.liveSeed + this.robots.length) }));
+          this.audio?.teleportIn();
+          this.card("🤖", "RENFORTS", "Un robot vient d'être téléporté dans le labyrinthe", "bad");
+          break;
+        }
+        case "supply": {
+          // un objet apparaît à 2-4 cases de toi, sur une case libre
+          const tx = toTile(this.pos.x);
+          const ty = toTile(this.pos.z);
+          const prev = new Map<string, number>([[key(tx, ty), 0]]);
+          const q = [{ x: tx, y: ty }];
+          const ring: { x: number; y: number }[] = [];
+          for (let i = 0; i < q.length; i++) {
+            const c = q[i];
+            const d = prev.get(key(c.x, c.y))!;
+            if (d >= 2 && d <= 4 && !this.doorMap.has(key(c.x, c.y)) && !this.items.some((it) => !it.taken && toTile(it.pos.x) === c.x && toTile(it.pos.z) === c.y)) ring.push(c);
+            if (d >= 4) continue;
+            for (const [dx, dy] of [
+              [1, 0],
+              [-1, 0],
+              [0, 1],
+              [0, -1],
+            ]) {
+              const n = { x: c.x + dx, y: c.y + dy };
+              const nk = key(n.x, n.y);
+              if (prev.has(nk) || this.world.isSolid(n.x, n.y)) continue;
+              const door = this.doorMap.get(nk);
+              if (door && !door.isOpen) continue;
+              prev.set(nk, d + 1);
+              q.push(n);
+            }
+          }
+          const spot = ring.length ? ring[Math.floor(this.liveRnd() * ring.length)] : { x: tx, y: ty };
+          const kinds: ItemKind[] = D.ghosts ? ["uv", "emp", "decoy", "shield"] : ["emp", "decoy", "shield", "kit"];
+          const kind = kinds[Math.floor(this.liveRnd() * kinds.length)];
+          this.items.push(new Pickup(spot.x, spot.y, kind, this.scene));
+          this.explored.add(key(spot.x, spot.y));
+          this.audio?.chime();
+          this.card("📦", "RAVITAILLEMENT", `${ITEM_INFO[kind].icon} ${ITEM_INFO[kind].label} largué tout près (◆ sur la carte)`, "good");
+          break;
+        }
+        case "echo":
+          this.visionT = Math.max(this.visionT, 15);
+          this.card("📻", "INTERFÉRENCE", "15 s : la carte montre les bonnes (vert) et mauvaises (rouge) portes découvertes", "good");
+          break;
+      }
+    }
   }
 
   private emitHud(inDark: boolean, robotsNear: number) {
@@ -975,12 +1437,33 @@ export class Engine {
     if (this.visionT > 0) status.push({ id: "vis", label: "👁 Vision (carte)", t: this.visionT, bad: false });
     if (this.furyT > 0) status.push({ id: "fury", label: "⚡ Fureur ×2", t: this.furyT, bad: false });
     if (this.tripleT > 0) status.push({ id: "tri", label: "🔱 Laser triple", t: this.tripleT, bad: false });
+    for (const r of this.robots) if (r.stunT > 0 && !r.dead) {
+      status.push({ id: "stun", label: "📡 Robots paralysés", t: Math.max(...this.robots.map((x) => x.stunT)), bad: false });
+      break;
+    }
+    if (this.decoys.some((d) => d.active)) status.push({ id: "decoy", label: "🔔 Leurre actif", t: Math.max(...this.decoys.map((d) => d.life - d.t)), bad: false });
     let hint: string | null = null;
+    const touch = this.opts.touch;
     const nearDoor = !!this.hoverDoor && Math.abs(this.hoverDoor.theta) < 0.3;
-    if (nearDoor) hint = this.opts.touch ? "🚪 Appuie sur ✋ pour ouvrir" : "🚪 Clic ou E : ouvrir la porte";
-    else if (inDark && this.hands.hasFlashlight && !this.flashOn && this.opts.touch) hint = "🔦 Il fait noir : bouton 🔦";
+    const lock = nearDoor ? this.locks.get(this.hoverDoor!) : undefined;
+    const trapClose = this.inv.kit > 0 && this.traps.some((t) => t.armed && Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z) < 3);
+    if (nearDoor && lock && !lock.unlocked) hint = lock.kind === "key" && this.inv.key > 0 ? `🗝️ ${touch ? "✋" : "E"} : utiliser la carte d'accès` : lock.label;
+    else if (nearDoor) hint = touch ? "🚪 Appuie sur ✋ pour ouvrir" : "🚪 Clic ou E : ouvrir la porte";
+    else if (this.nearItem) hint = null; // l'invite RAMASSER s'affiche à part
+    else if (trapClose) hint = touch ? "🧰 Touche 🧰 pour désamorcer le piège" : "🧰 Touche 4 : désamorcer le piège";
+    else if (inDark && this.hands.hasFlashlight && !this.flashOn && touch) hint = "🔦 Il fait noir : bouton 🔦";
+    else if (this.ghostNear > 0.4 && this.inv.uv > 0) hint = touch ? "👻 Flash UV ✨ ou lampe 🔦 !" : "👻 Flash UV (touche 2) ou lampe !";
     else if (this.ghostNear > 0.4 && this.hands.hasFlashlight && !this.flashOn) hint = "👻 Braque ta lampe sur le fantôme !";
     else if (inDark && this.hands.hasFlashlight && !this.flashOn) hint = "🔦 Il fait noir : appuie sur F";
+    const ni = this.nearItem;
+    const nearItem = ni
+      ? {
+          kind: ni.kind,
+          icon: ITEM_INFO[ni.kind].icon,
+          label: ITEM_INFO[ni.kind].label,
+          full: ni.kind === "shield" ? this.shield >= CFG.SHIELD_HITS : this.inv[ni.kind] >= ITEM_INFO[ni.kind].max,
+        }
+      : null;
     this.opts.onHud({
       hp: Math.max(0, Math.round(this.hp)),
       shield: this.shield,
@@ -1008,7 +1491,13 @@ export class Engine {
       ghostsNear: this.ghosts.filter((g) => g.vis > 0.3 && g.hunting).length,
       nearDoor,
       difficulty: D.id,
+      inv: { ...this.inv },
+      nearItem,
+      runCode: this.run.code,
+      flashLocked: this.flashLock,
     });
+    const locked = new Map<Door, string>();
+    for (const [d, l] of this.locks) if (!l.unlocked) locked.set(d, l.kind === "key" ? "#ff9a3d" : "#ff3d5a");
     drawMinimap(this.minimap, this.level, {
       px: this.pos.x,
       pz: this.pos.z,
@@ -1017,10 +1506,15 @@ export class Engine {
       doors: this.doors,
       vision: this.visionT > 0,
       goodEffect: (d) => EFFECT_INFO[activeEffect(d, this.elapsed)].good,
+      locked,
       flipped: this.flipT > 0,
       time: this.elapsed,
-      robots: this.robots.filter((r) => !r.dead && r.ready && r.alert).map((r) => r.pos),
+      // robots : seulement ceux qui te traquent ET proches (pas de radar sur tout le labyrinthe)
+      robots: this.robots.filter((r) => !r.dead && r.ready && r.alert && r.pos.distanceTo(this.pos) < 18).map((r) => r.pos),
       pads: this.pads.filter((p) => !p.used).map((p) => p.pos),
+      items: this.items.filter((i) => !i.taken).map((i) => ({ x: i.pos.x, z: i.pos.z, color: `#${ITEM_INFO[i.kind].color.toString(16).padStart(6, "0")}` })),
+      traps: this.traps.map((t) => ({ x: t.pos.x, z: t.pos.z, armed: t.armed })),
+      decoys: this.decoys.filter((d) => d.active).map((d) => d.pos),
     });
   }
 

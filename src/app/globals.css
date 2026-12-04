@@ -54,6 +54,20 @@ button { font-family: inherit; cursor: pointer; }
 .item .sub { position: absolute; bottom: 3px; font-size: 10px; opacity: 0.7; }
 .item .batt { position: absolute; bottom: 5px; left: 6px; right: 6px; height: 4px; background: #222; }
 .item .batt div { height: 100%; background: #ffe08a; }
+.item .batt.locked div { background: #ff5a5a; animation: blink 0.8s infinite; }
+.inv { display: flex; gap: 6px; align-items: flex-end; }
+.inv-slot { position: relative; width: 50px; height: 50px; border: 1px solid rgba(61, 252, 255, 0.45); background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; font-size: 22px; }
+.inv-slot.empty { opacity: 0.22; filter: grayscale(1); }
+.inv-slot .k { position: absolute; top: 2px; left: 4px; font-size: 10px; opacity: 0.7; }
+.inv-slot .c { position: absolute; bottom: 1px; right: 4px; font-size: 11px; color: #3dfcff; font-weight: 700; }
+.pickup-prompt { position: absolute; left: 50%; top: calc(50% + 30px); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; pointer-events: auto; touch-action: manipulation; background: rgba(4, 20, 28, 0.78); color: #fff; border: 1px solid #3dfcff; border-radius: 10px; padding: 6px 14px; font-size: 14px; box-shadow: 0 0 18px rgba(61, 252, 255, 0.45); white-space: nowrap; animation: msgIn 0.25s ease-out; cursor: pointer; }
+.pickup-prompt kbd { background: #3dfcff; color: #021014; border-radius: 4px; padding: 1px 7px; font-weight: 700; font-family: inherit; }
+.pickup-prompt .pi { font-size: 20px; }
+.pickup-prompt b { color: #3dfcff; letter-spacing: 1px; }
+.pickup-prompt.full { border-color: #777; box-shadow: none; opacity: 0.75; }
+.key-badge { position: absolute; left: max(10px, env(safe-area-inset-left)); top: 150px; font-size: 13px; background: rgba(0, 0, 0, 0.55); border: 1px solid #ff9a3d; padding: 2px 8px; border-radius: 8px; }
+.lg.itm { color: #3dfcff; }
+.lg.trp { color: #ff8a1a; }
 
 .crosshair { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: rgba(255, 255, 255, 0.55); box-shadow: 0 0 4px #000; }
 .hint { position: absolute; left: 50%; top: calc(50% + 34px); transform: translateX(-50%); font-size: 14px; background: rgba(0, 0, 0, 0.55); padding: 5px 12px; border-left: 2px solid var(--red2); white-space: nowrap; }
@@ -228,6 +242,14 @@ kbd { display: inline-block; min-width: 22px; padding: 0 5px; border: 1px solid 
 .tbtn.small:nth-of-type(2) { right: 108px; bottom: 10px; }
 .tbtn.small:nth-of-type(3) { right: 18px; bottom: 110px; }
 .tbtn.off { opacity: 0.3; }
+.tbtn.grab { right: 100px; bottom: 74px; width: 72px; height: 72px; font-size: 26px; border-color: #3dfcff; box-shadow: 0 0 20px rgba(61, 252, 255, 0.6); animation: pulseGrab 1s infinite; }
+.tbtn.grab small { font-size: 8px; letter-spacing: 0.5px; margin-top: -2px; }
+.tbtn.grab.full { border-color: #888; box-shadow: none; animation: none; opacity: 0.6; }
+@keyframes pulseGrab { 50% { box-shadow: 0 0 32px rgba(61, 252, 255, 0.95); } }
+.titems { position: absolute; right: calc(max(18px, env(safe-area-inset-right)) + 200px); bottom: 22px; display: flex; flex-direction: row-reverse; gap: 8px; pointer-events: none; }
+.titem { pointer-events: auto; touch-action: none; position: relative; width: 50px; height: 50px; border-radius: 12px; background: rgba(8, 12, 24, 0.6); border: 2px solid rgba(255, 255, 255, 0.4); color: #fff; font-size: 22px; display: flex; align-items: center; justify-content: center; }
+.titem b { position: absolute; right: 3px; bottom: 1px; font-size: 11px; color: #3dfcff; }
+.titem:active { transform: scale(0.9); }
 .tbtn.lit { border-color: #ffe08a; box-shadow: 0 0 16px rgba(255, 224, 138, 0.7); }
 .rotate-hint { display: none; }
 @media (orientation: portrait) {

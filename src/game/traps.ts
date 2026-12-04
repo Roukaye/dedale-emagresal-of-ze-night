@@ -8,25 +8,35 @@ export interface Transient {
   dispose(scene: THREE.Scene): void;
 }
 
+/** Seuls les robots, les fantômes et les pièges peuvent faire perdre de la vie. */
+export type DamageSource = "robot" | "ghost" | "trap";
+
 export interface TrapCtx {
   player: THREE.Vector3;
-  damage(n: number, why: string): void;
+  damage(n: number, why: string, src: DamageSource): void;
+  /** ligne de vue au sol entre deux points (pas de dégâts à travers les murs) */
+  los(a: THREE.Vector3, b: THREE.Vector3): boolean;
   time: number;
 }
 
 // ───────── Pics qui jaillissent du sol ─────────
-const spikeGeo = new THREE.ConeGeometry(0.06, 0.9, 6);
-const spikeMat = new THREE.MeshStandardMaterial({ color: 0xb8c0cc, metalness: 0.9, roughness: 0.2, emissive: 0x201008 });
-const hazardMat = new THREE.MeshBasicMaterial({ color: 0xffa020, transparent: true, opacity: 0.85, toneMapped: false, side: THREE.DoubleSide });
+export const spikeGeo = new THREE.ConeGeometry(0.06, 0.9, 6);
+export const spikeMat = new THREE.MeshStandardMaterial({ color: 0xb8c0cc, metalness: 0.9, roughness: 0.2, emissive: 0x201008 });
 
+/**
+ * Pics de porte : un cercle d'alerte clignote pendant `warn` secondes (le temps de reculer),
+ * puis les pics jaillissent. Un seul coup par jaillissement, uniquement si on est encore dans le cercle.
+ */
 export class Spikes implements Transient {
   done = false;
   mesh: THREE.InstancedMesh;
   private t = 0;
-  private hitCd = 0;
+  private hit = false;
   private bases: THREE.Vector3[] = [];
+  private ringMat: THREE.MeshBasicMaterial;
+  onErupt?: () => void;
 
-  constructor(public center: THREE.Vector3, public radius: number, scene: THREE.Scene) {
+  constructor(public center: THREE.Vector3, public radius: number, scene: THREE.Scene, public warn = 0.7) {
     const n = 46;
     this.mesh = new THREE.InstancedMesh(spikeGeo, spikeMat, n);
     for (let i = 0; i < n; i++) {
@@ -36,37 +46,62 @@ export class Spikes implements Transient {
     }
     this.mesh.castShadow = true;
     scene.add(this.mesh);
-    // cercle d'avertissement orange (zone dangereuse bien visible)
-    const blood = new THREE.Mesh(new THREE.RingGeometry(radius * 0.92, radius + 0.08, 40), hazardMat);
+    // cercle d'avertissement (clignote avant le jaillissement)
+    this.ringMat = new THREE.MeshBasicMaterial({ color: 0xffa020, transparent: true, opacity: 0.85, toneMapped: false, side: THREE.DoubleSide, depthWrite: false });
+    const blood = new THREE.Mesh(new THREE.RingGeometry(radius * 0.92, radius + 0.08, 40), this.ringMat);
     blood.rotation.x = -Math.PI / 2;
     blood.position.set(center.x, 0.006, center.z);
     this.blood = blood;
     scene.add(blood);
+    this.place(0);
   }
   private blood: THREE.Mesh;
 
-  update(dt: number, ctx: TrapCtx) {
-    this.t += dt;
-    // sortie fulgurante, maintien 3,5 s, rétractation
-    const h = this.t < 0.12 ? this.t / 0.12 : this.t < 3.6 ? 1 : Math.max(0, 1 - (this.t - 3.6) * 1.5);
+  private place(h: number) {
     const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const p = new THREE.Vector3();
+    const s3 = new THREE.Vector3();
     this.bases.forEach((b, i) => {
       const s = h * (0.7 + ((i * 37) % 10) / 25);
-      m.compose(new THREE.Vector3(b.x, (0.45 * s) - 0.05, b.z), new THREE.Quaternion().setFromEuler(new THREE.Euler(((i % 5) - 2) * 0.06, 0, ((i % 3) - 1) * 0.06)), new THREE.Vector3(1, Math.max(0.001, s), 1));
+      e.set(((i % 5) - 2) * 0.06, 0, ((i % 3) - 1) * 0.06);
+      m.compose(p.set(b.x, 0.45 * s - 0.05, b.z), q.setFromEuler(e), s3.set(1, Math.max(0.001, s), 1));
       this.mesh.setMatrixAt(i, m);
     });
     this.mesh.instanceMatrix.needsUpdate = true;
-    this.hitCd -= dt;
-    const d = Math.hypot(ctx.player.x - this.center.x, ctx.player.z - this.center.z);
-    if (h > 0.5 && d < this.radius + 0.2 && this.hitCd <= 0) {
-      ctx.damage(Math.round((this.t < 0.3 ? 15 : 5) * D.trapMul), "Aïe, des pics !");
-      this.hitCd = 0.8;
+  }
+
+  update(dt: number, ctx: TrapCtx) {
+    const before = this.t;
+    this.t += dt;
+    const k = this.t - this.warn; // temps depuis le jaillissement
+    if (k < 0) {
+      // avertissement : le cercle clignote de plus en plus vite
+      const f = 4 + (this.t / this.warn) * 10;
+      this.ringMat.opacity = 0.35 + 0.6 * (0.5 + 0.5 * Math.sin(this.t * f * Math.PI));
+      this.ringMat.color.setHex(0xff3010);
+      return;
     }
-    if (this.t > 4.4) this.done = true;
+    if (before < this.warn) this.onErupt?.();
+    this.ringMat.color.setHex(0xffa020);
+    this.ringMat.opacity = 0.6;
+    // sortie fulgurante, maintien 2 s, rétractation
+    const h = k < 0.1 ? k / 0.1 : k < 2 ? 1 : Math.max(0, 1 - (k - 2) * 2);
+    this.place(h);
+    const d = Math.hypot(ctx.player.x - this.center.x, ctx.player.z - this.center.z);
+    if (!this.hit && k < 0.35 && d < this.radius + 0.1) {
+      this.hit = true;
+      ctx.damage(Math.round(14 * D.trapMul), "Aïe, des pics !", "trap");
+    }
+    if (k > 2.6) this.done = true;
   }
 
   dispose(scene: THREE.Scene) {
     scene.remove(this.mesh, this.blood);
+    this.mesh.dispose();
+    this.blood.geometry.dispose();
+    this.ringMat.dispose();
   }
 }
 
@@ -96,7 +131,18 @@ export class FireJet implements Transient {
   private hitCd = 0;
   intensity = 1;
 
-  constructor(public origin: THREE.Vector3, public dir: THREE.Vector3, scene: THREE.Scene, public duration = 2.6) {
+  /**
+   * @param warmup secondes d'étincelles (avertissement) avant les flammes — aucun dégât pendant ce temps
+   * @param opts.harmless visuel seul (le piège gère ses dégâts lui-même) · opts.reach portée relative
+   */
+  constructor(
+    public origin: THREE.Vector3,
+    public dir: THREE.Vector3,
+    scene: THREE.Scene,
+    public duration = 2.6,
+    public warmup = 0,
+    private opts: { harmless?: boolean; reach?: number; y?: number } = {},
+  ) {
     fTex ??= fireTex();
     const max = 500;
     const geo = new THREE.BufferGeometry();
@@ -110,11 +156,19 @@ export class FireJet implements Transient {
 
   update(dt: number, ctx: TrapCtx) {
     this.t += dt;
-    const emitting = this.t < this.duration;
+    const warming = this.t < this.warmup;
+    const emitting = !warming && this.t < this.warmup + this.duration;
+    const reach = this.opts.reach ?? 1;
+    const y = this.opts.y ?? 1.2;
+    if (warming && Math.random() < 0.5) {
+      // étincelles d'allumage : on voit (et entend) le jet arriver
+      const spread = new THREE.Vector3((Math.random() - 0.5) * 0.3, Math.random() * 0.3, (Math.random() - 0.5) * 0.3);
+      this.parts.push({ p: this.origin.clone().add(new THREE.Vector3(0, y, 0)), v: this.dir.clone().multiplyScalar(1.5).add(spread.multiplyScalar(3)), life: 0.25 });
+    }
     if (emitting)
       for (let i = 0; i < 9; i++) {
         const spread = new THREE.Vector3((Math.random() - 0.5) * 0.5, (Math.random() - 0.3) * 0.35, (Math.random() - 0.5) * 0.5);
-        this.parts.push({ p: this.origin.clone().add(new THREE.Vector3(0, 1.2, 0)), v: this.dir.clone().multiplyScalar(7 + Math.random() * 3).add(spread.multiplyScalar(4)), life: 0.55 + Math.random() * 0.25 });
+        this.parts.push({ p: this.origin.clone().add(new THREE.Vector3(0, y, 0)), v: this.dir.clone().multiplyScalar((7 + Math.random() * 3) * reach).add(spread.multiplyScalar(4 * reach)), life: 0.55 + Math.random() * 0.25 });
       }
     const pos = this.points.geometry.getAttribute("position") as THREE.BufferAttribute;
     let n = 0;
@@ -127,23 +181,26 @@ export class FireJet implements Transient {
     }
     for (let i = n; i < pos.count; i++) pos.setXYZ(i, 0, -100, 0);
     pos.needsUpdate = true;
-    this.intensity = emitting ? 1 : Math.max(0, 1 - (this.t - this.duration) * 2);
+    this.intensity = warming ? 0.25 : emitting ? 1 : Math.max(0, 1 - (this.t - this.warmup - this.duration) * 2);
 
-    // dégâts : joueur dans le cône de flammes
-    const to = new THREE.Vector3(ctx.player.x - this.origin.x, 0, ctx.player.z - this.origin.z);
-    const along = to.dot(this.dir);
-    const lateral = to.clone().addScaledVector(this.dir, -along).length();
+    // dégâts : joueur dans le cône de flammes, sans mur entre la buse et lui
     this.hitCd -= dt;
-    if (emitting && along > 0 && along < 5.5 && lateral < 0.5 + along * 0.18 && this.hitCd <= 0) {
-      this.hitCd = 0.25;
-      ctx.damage(Math.round(4 * D.trapMul), "Tu brûles !");
+    if (emitting && !this.opts.harmless && this.hitCd <= 0) {
+      const to = new THREE.Vector3(ctx.player.x - this.origin.x, 0, ctx.player.z - this.origin.z);
+      const along = to.dot(this.dir);
+      const lateral = to.clone().addScaledVector(this.dir, -along).length();
+      if (along > 0 && along < 5.5 && lateral < 0.5 + along * 0.18 && ctx.los(this.origin, ctx.player)) {
+        this.hitCd = 0.3;
+        ctx.damage(Math.round(4 * D.trapMul), "Tu brûles !", "trap");
+      }
     }
-    if (!emitting && this.parts.length === 0) this.done = true;
+    if (!warming && !emitting && this.parts.length === 0) this.done = true;
   }
 
   dispose(scene: THREE.Scene) {
     scene.remove(this.points);
     this.points.geometry.dispose();
+    (this.points.material as THREE.Material).dispose();
   }
 }
 
@@ -218,6 +275,36 @@ export class Beam implements Transient {
   dispose(scene: THREE.Scene) {
     scene.remove(this.mesh);
     this.mesh.geometry.dispose();
+    (this.mesh.material as THREE.Material).dispose();
+  }
+}
+
+// ───────── Onde de choc (IEM, flash UV, alarme) ─────────
+const waveGeo = new THREE.SphereGeometry(1, 24, 12);
+export class Shockwave implements Transient {
+  done = false;
+  private mesh: THREE.Mesh;
+  private t = 0;
+  constructor(at: THREE.Vector3, scene: THREE.Scene, private radius: number, color: number, private life = 0.6) {
+    this.mesh = new THREE.Mesh(
+      waveGeo,
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, wireframe: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }),
+    );
+    this.mesh.position.copy(at);
+    this.mesh.scale.setScalar(0.2);
+    scene.add(this.mesh);
+  }
+  update(dt: number) {
+    this.t += dt;
+    const k = Math.min(1, this.t / this.life);
+    this.mesh.scale.setScalar(0.2 + this.radius * (1 - (1 - k) ** 3));
+    this.mesh.rotation.y += dt * 2;
+    (this.mesh.material as THREE.MeshBasicMaterial).opacity = 0.55 * (1 - k);
+    if (k >= 1) this.done = true;
+  }
+  dispose(scene: THREE.Scene) {
+    scene.remove(this.mesh);
+    (this.mesh.material as THREE.Material).dispose();
   }
 }
 
@@ -264,5 +351,6 @@ export class Burst implements Transient {
   dispose(scene: THREE.Scene) {
     scene.remove(this.points);
     this.points.geometry.dispose();
+    (this.points.material as THREE.Material).dispose();
   }
 }

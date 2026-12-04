@@ -980,6 +980,105 @@ export class Audio {
     this.thud(1.5);
   }
 
+  // ───── objets, pièges intelligents, serrures ─────
+  /** Ramasser un objet : petit arpège montant. */
+  pickup() {
+    const t = this.t;
+    [660, 990, 1320].forEach((f, i) => {
+      const g = this.out({ vol: 0.16 });
+      this.env(g, 1, 0.004, 0.25, t + i * 0.05);
+      this.osc("triangle", f, 0.28, g, t + i * 0.05);
+    });
+  }
+  /** Bip d'avertissement (piège qui s'arme, voyant de serrure). */
+  warnBeep(f = 1400, v = 1, pan = 0) {
+    const g = this.out({ vol: 0.22 * v, pan });
+    this.env(g, 1, 0.002, 0.12);
+    this.osc("square", f, 0.13, g);
+  }
+  /** Sifflement de gaz avant un jet de flammes. */
+  hiss(v = 1, pan = 0) {
+    const f = this.ctx.createBiquadFilter();
+    f.type = "highpass";
+    f.frequency.value = 3500;
+    const g = this.out({ vol: 0.22 * v, pan });
+    g.gain.setValueAtTime(0.0001, this.t);
+    g.gain.exponentialRampToValueAtTime(1, this.t + 0.5);
+    g.gain.exponentialRampToValueAtTime(0.0001, this.t + 0.8);
+    f.connect(g);
+    this.noise(0.8, f);
+  }
+  /** Sirène d'alarme (fil laser franchi, serrure ratée en Difficile). */
+  alarm() {
+    const t = this.t;
+    const g = this.out({ vol: 0.2 });
+    g.gain.setValueAtTime(0.2, t);
+    g.gain.linearRampToValueAtTime(0.0001, t + 1.6);
+    const o = this.osc("sawtooth", 700, 1.6, g, t);
+    for (let i = 0; i < 4; i++) {
+      o.frequency.setValueAtTime(700, t + i * 0.4);
+      o.frequency.linearRampToValueAtTime(1100, t + i * 0.4 + 0.2);
+      o.frequency.linearRampToValueAtTime(700, t + i * 0.4 + 0.4);
+    }
+  }
+  /** Impulsion électromagnétique. */
+  emp() {
+    const t = this.t;
+    const g = this.out({ vol: 0.5 });
+    this.env(g, 1, 0.005, 1.1);
+    const o = this.osc("sawtooth", 1200, 1.1, g, t);
+    o.frequency.exponentialRampToValueAtTime(40, t + 1);
+    const o2 = this.osc("square", 60, 0.6, g, t);
+    o2.frequency.exponentialRampToValueAtTime(25, t + 0.6);
+    this.zap();
+  }
+  /** Flash UV : éclat cristallin. */
+  uvFlash() {
+    const t = this.t;
+    const g = this.out({ vol: 0.35 });
+    this.env(g, 1, 0.003, 0.9);
+    for (const f of [1568, 2093, 2637]) {
+      const o = this.osc("sine", f, 0.9, g, t);
+      o.frequency.exponentialRampToValueAtTime(f * 0.5, t + 0.9);
+    }
+    const f = this.ctx.createBiquadFilter();
+    f.type = "highpass";
+    f.frequency.value = 5000;
+    const ng = this.out({ vol: 0.25 });
+    this.env(ng, 1, 0.002, 0.4);
+    f.connect(ng);
+    this.noise(0.4, f);
+  }
+  /** Bip du leurre (spatialisé). */
+  decoyBeep(v = 1, pan = 0) {
+    const g = this.out({ vol: 0.2 * v, pan });
+    this.env(g, 1, 0.002, 0.09);
+    this.osc("square", 2200, 0.1, g);
+    const g2 = this.out({ vol: 0.12 * v, pan });
+    this.env(g2, 1, 0.002, 0.09, this.t + 0.12);
+    this.osc("square", 1650, 0.1, g2, this.t + 0.12);
+  }
+  /** Le robot charge son tir (avertissement lisible). */
+  charge(pan = 0, v = 1) {
+    const g = this.out({ vol: 0.12 * v, pan });
+    this.env(g, 1, 0.3, 0.12);
+    const o = this.osc("sine", 300, 0.45, g);
+    o.frequency.exponentialRampToValueAtTime(1500, this.t + 0.42);
+  }
+  /** Serrure : réussite / échec. */
+  lockOk() {
+    this.latch();
+    const g = this.out({ vol: 0.2 });
+    this.env(g, 1, 0.003, 0.2);
+    this.osc("triangle", 1320, 0.22, g);
+  }
+  lockFail() {
+    const g = this.out({ vol: 0.25 });
+    this.env(g, 1, 0.003, 0.35);
+    this.osc("square", 150, 0.36, g);
+    this.osc("square", 157, 0.36, g);
+  }
+
   dispose() {
     void this.ctx.close();
   }
