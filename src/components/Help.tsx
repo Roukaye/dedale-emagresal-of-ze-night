@@ -14,7 +14,7 @@ export function HelpList({ compact = false, touch = false }: { compact?: boolean
           <li>⤒ <b>SAUT</b> : sauter (par-dessus les lasers bas, les pics, les fausses dalles…)</li>
           <li>◆ <b>RAMASSER</b> : bouton qui apparaît près d&apos;un objet · touche l&apos;icône d&apos;un objet pour l&apos;utiliser</li>
           <li>🔦 lampe torche · 🗺️ grande carte · ⏸ pause · ❓ aide</li>
-          <li>📱 Joue en <b>mode paysage</b> avec le son activé 🔊</li>
+          <li>📱 Joue en <b>mode paysage</b> avec le son activé 🔊 · ⛶ plein écran (sur iPhone : ajoute le jeu à l&apos;écran d&apos;accueil)</li>
         </ul>
       ) : (
         <ul>
@@ -25,6 +25,7 @@ export function HelpList({ compact = false, touch = false }: { compact?: boolean
           <li><kbd>F</kbd> ramasser un objet (sinon lampe) · <kbd>L</kbd> lampe torche · <kbd>Clic</kbd> tirer</li>
           <li><kbd>1</kbd> IEM · <kbd>2</kbd> flash UV · <kbd>3</kbd> leurre · <kbd>4</kbd> kit de désamorçage</li>
           <li><kbd>M</kbd> grande carte · <kbd>H</kbd> aide · <kbd>Échap</kbd> pause</li>
+          <li><kbd>G</kbd> plein écran · <kbd>O</kbd> paramètres · <kbd>N</kbd> couper / remettre le son</li>
         </ul>
       )}
       <h3>🎯 But</h3>

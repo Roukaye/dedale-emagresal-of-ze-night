@@ -72,13 +72,14 @@ export default function Hud({
                 </button>
               )}
               {onFullscreen && (
-                <button className="hbtn" onClick={onFullscreen} onPointerDown={(e) => e.stopPropagation()} title={isFs ? "Quitter le plein écran" : "Plein écran"}>
+                <button className="hbtn" onClick={onFullscreen} onPointerDown={(e) => e.stopPropagation()} title={isFs ? "Quitter le plein écran (G)" : "Plein écran (G)"}>
                   {isFs ? "⤡" : "⛶"}
+                  {!touch && <span>(G)</span>}
                 </button>
               )}
               {onSettings && (
-                <button className="hbtn" onClick={onSettings} onPointerDown={(e) => e.stopPropagation()} title="Paramètres">
-                  ⚙
+                <button className="hbtn" onClick={onSettings} onPointerDown={(e) => e.stopPropagation()} title="Paramètres (O)">
+                  ⚙{!touch && <span>(O)</span>}
                 </button>
               )}
             </div>

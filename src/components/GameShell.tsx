@@ -58,6 +58,12 @@ function exitFs() {
   }
 }
 
+/** Déjà lancé comme une app (écran d'accueil) : aucune barre de navigateur. */
+const isStandalone = () =>
+  typeof window !== "undefined" &&
+  (window.matchMedia("(display-mode: fullscreen)").matches || window.matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true);
+const isIOS = () => typeof navigator !== "undefined" && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+
 function detectTouch() {
   if (typeof window === "undefined") return false;
   return window.matchMedia("(pointer: coarse)").matches || (navigator.maxTouchPoints > 0 && window.matchMedia("(hover: none)").matches);
@@ -92,6 +98,10 @@ export default function GameShell() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fsOk, setFsOk] = useState(false);
   const [isFs, setIsFs] = useState(false);
+  // pas d'API plein écran (iPhone) : on explique comment installer le jeu sur l'écran d'accueil (appli = sans barres)
+  const [fsGuide, setFsGuide] = useState(false);
+  const [fsNative, setFsNative] = useState(false);
+  const [ios, setIos] = useState(false);
   const [portraitOk, setPortraitOk] = useState(false);
   const autoStart = useRef(false);
 
@@ -119,7 +129,11 @@ export default function GameShell() {
 
   // ⛶ suivi du plein écran (bouton, touche Échap / F11, geste de sortie du navigateur)
   useEffect(() => {
-    setFsOk(fsSupported());
+    const native = fsSupported();
+    setFsNative(native);
+    setIos(isIOS());
+    // bouton visible si le navigateur sait faire du plein écran, ou sur téléphone (guide « écran d'accueil »)
+    setFsOk(!isStandalone() && (native || detectTouch()));
     const upd = () => setIsFs(fsActive());
     upd();
     document.addEventListener("fullscreenchange", upd);
@@ -129,7 +143,23 @@ export default function GameShell() {
       document.removeEventListener("webkitfullscreenchange", upd);
     };
   }, []);
-  const toggleFs = () => (fsActive() ? exitFs() : void enterFs());
+  const toggleFs = () => {
+    if (!fsNative) {
+      // iPhone : impossible pour une page web → guide d'installation (pause pendant la lecture)
+      if (phase === "playing") engine.current?.pause();
+      setFsGuide(true);
+      return;
+    }
+    const eng = engine.current;
+    const running = phase === "playing" && !!eng && !eng.paused;
+    const p = fsActive() ? Promise.resolve(exitFs()) : enterFs();
+    // changer de mode d'affichage peut libérer la souris : on la reprend aussitôt si on jouait
+    void p.then(() =>
+      setTimeout(() => {
+        if (running && engine.current === eng && eng?.paused) eng.lock();
+      }, 120),
+    );
+  };
 
   // 🔊 déblocage du son au tout premier geste (exigé par Safari / iOS / Chrome)
   useEffect(() => {
@@ -353,6 +383,46 @@ export default function GameShell() {
     });
   };
 
+  // ⌨️ Raccourcis (ordinateur) : G plein écran · O paramètres · N son — utilisables en pleine partie.
+  // Écouteur unique (phase de capture, avant le moteur) ; il lit l'état courant via une référence.
+  const keysRef = useRef({ toggleFs, toggleMute, openSettings, settingsOpen, fsGuide });
+  keysRef.current = { toggleFs, toggleMute, openSettings, settingsOpen, fsGuide };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tgt = e.target as HTMLElement | null;
+      if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable)) return;
+      const k = keysRef.current;
+      const stop = () => {
+        e.preventDefault();
+        e.stopImmediatePropagation(); // le moteur ne voit pas la touche (ni Échap qui relancerait la partie)
+      };
+      // fenêtre ouverte : Échap (ou la même touche) la referme
+      if (k.settingsOpen && (e.code === "Escape" || e.code === "KeyO")) {
+        stop();
+        setSettingsOpen(false);
+        return;
+      }
+      if (k.fsGuide && (e.code === "Escape" || e.code === "KeyG")) {
+        stop();
+        setFsGuide(false);
+        return;
+      }
+      if (e.code === "KeyG") {
+        stop();
+        k.toggleFs();
+      } else if (e.code === "KeyO") {
+        stop();
+        k.openSettings();
+      } else if (e.code === "KeyN") {
+        stop();
+        k.toggleMute();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
   const D = DIFFS[level];
   return (
     <div className={`shell ${touch ? "is-touch" : ""} ${phase === "playing" ? "is-playing" : ""} ${paused ? "is-paused" : ""}`}>
@@ -371,18 +441,67 @@ export default function GameShell() {
       />
       {phase === "playing" && touch && !paused && <TouchControls engine={engine} hud={hud} />}
 
-      <button className="mute" onClick={toggleMute} title="Son">
+      <button className="mute" onClick={toggleMute} title={touchDevice ? "Son" : "Son (N)"}>
         {muted ? "🔇" : "🔊"}
       </button>
       {fsOk && phase !== "playing" && (
         <button className="fs-btn" onClick={toggleFs} title={isFs ? "Quitter le plein écran" : "Plein écran"}>
           {isFs ? "⤡ Quitter le plein écran" : "⛶ Plein écran"}
+          {!touchDevice && <kbd>G</kbd>}
         </button>
       )}
       {!touchDevice && phase !== "playing" && (
-        <button className="mute gear" onClick={openSettings} title="Paramètres">
+        <button className="mute gear" onClick={openSettings} title="Paramètres (O)">
           ⚙
         </button>
+      )}
+
+      {fsGuide && (
+        <div className="overlay center settings-ov fsguide-ov" onClick={() => setFsGuide(false)}>
+          <div className="settings fs-guide" onClick={(e) => e.stopPropagation()}>
+            <div className="settings-h">
+              <h2>⛶ Plein écran</h2>
+              <button className="help-x" onClick={() => setFsGuide(false)} aria-label="Fermer">
+                ✕
+              </button>
+            </div>
+            <p>
+              {ios ? "Sur iPhone, Safari ne laisse pas une page web passer en plein écran." : "Ton navigateur ne permet pas le plein écran pour une page web."} Installe DÉDALE sur ton écran d&apos;accueil : il
+              s&apos;ouvrira <b>en plein écran, sans aucune barre</b>, comme une vraie appli.
+            </p>
+            <ol className="fs-steps">
+              {ios ? (
+                <>
+                  <li>
+                    Touche <b>Partager</b> <span className="ios-share">⬆︎</span> (en bas dans Safari, ou dans le menu <b>⋯</b> / la barre d&apos;adresse)
+                  </li>
+                  <li>
+                    Choisis <b>« Sur l&apos;écran d&apos;accueil »</b> (fais défiler la liste si besoin) puis <b>Ajouter</b>
+                  </li>
+                  <li>
+                    Lance <b>DÉDALE</b> depuis la nouvelle icône 🏠 et tourne le téléphone en paysage
+                  </li>
+                </>
+              ) : (
+                <>
+                  <li>
+                    Ouvre le menu du navigateur <b>⋮</b>
+                  </li>
+                  <li>
+                    Choisis <b>« Ajouter à l&apos;écran d&apos;accueil »</b> ou <b>« Installer l&apos;application »</b>
+                  </li>
+                  <li>
+                    Lance <b>DÉDALE</b> depuis la nouvelle icône 🏠
+                  </li>
+                </>
+              )}
+            </ol>
+            <p className="fs-note">Dans l&apos;appli, entre le même pseudo : tu retrouves ton compte et tes scores. En attendant, joue en paysage : la barre de Safari se réduit.</p>
+            <button className="btn-start settings-ok" onClick={() => setFsGuide(false)}>
+              {phase === "playing" ? "Retour à la pause" : "OK"}
+            </button>
+          </div>
+        </div>
       )}
 
       {phase === "menu" && userReady && !autoStart.current && (
@@ -490,14 +609,14 @@ export default function GameShell() {
               <div className="pause-row">
                 {!touchDevice && (
                   <button className="alt" onClick={() => setSettingsOpen(true)}>
-                    ⚙ Paramètres
+                    ⚙ Paramètres <kbd>O</kbd>
                   </button>
                 )}
                 <button className="alt" onClick={() => replay(false)}>
                   ↩ Quitter vers le menu
                 </button>
               </div>
-              {!touchDevice && <div className="pause-tip">{touch ? "Échap ou P : pause" : "En jeu, la souris est capturée · Échap ou P : pause"}</div>}
+              {!touchDevice && <div className="pause-tip">{touch ? "Échap ou P : pause" : "En jeu, la souris est capturée · Échap ou P : pause"} · G plein écran · O paramètres · N son</div>}
             </div>
           </div>
         </div>
